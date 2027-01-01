@@ -44,7 +44,9 @@ deletion movement, and the wire lifecycle in `src/roster.rs`: a host's `REZ` emb
 on the spawn pad (or takes up an orphan where it stands), is relayed to every citizen and
 replayed to every late joiner verbatim; a host's `DEREZ` or `BYE` is a leave and is broadcast; a
 crash or a reap is not a leave - the body stays on the neutral reflex, ownerless, until the next
-host rezzes the same identity. Declared bounds are judged against the world's own (`WORLD_MAX_*`)
+host rezzes the same identity. On a failed send the world looks for a queued `BYE` only within
+the allowance left for that client this tick. A farewell beyond it cannot be read in time and
+the body stays, just as on a crash. Declared bounds are judged against the world's own (`WORLD_MAX_*`)
 and refused by name rather than clamped. The world's own guest remains as the first unowned
 resident, claimable by steering it. The spawn rule landed with Etape 5 (see there). One note for
 a later etape: a refused `REZ` was a log line at the server only - the host learned by not

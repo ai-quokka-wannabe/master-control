@@ -71,8 +71,10 @@ hosts through the very Link DLL every TronGrid Lite loads, and steps one simulat
 sacred 32 Hz:
 
 - **The heartbeat** — the pacing accumulator with its clamp and its loud lag counter, the
-  acceptance window with idempotent dedupe, the silence rules, keepalive reaping, the minimal
-  flood posture.
+  acceptance window with idempotent dedupe, the silence rules, keepalive reaping and a limit
+  of 64 messages from each client per tick, shared across every poll. After a failed send the
+  world looks for a queued `BYE` within the remaining allowance. If it finds none, the failure
+  counts as a crash even if a farewell was waiting further back.
 - **The roster of record** — a host's `REZ` embodies a creature (or adopts an orphan), `DEREZ`
   and `BYE` are a leave, a crash leaves the body on the neutral reflex for the next host; every
   body is seated by the spawn rule on a spot of its own, and a `REZ` the world will not honour

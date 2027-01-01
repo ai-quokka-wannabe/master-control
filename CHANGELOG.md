@@ -622,6 +622,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A citizen has one allowance per tick.** The heartbeat polls more than once between ticks.
+  Each poll used to grant another 64 messages. The allowance now lasts until the world steps,
+  including the search for a farewell after a failed send. An empty poll costs nothing.
+
 - **The server checks the Link it loaded.** A stale library could return a table of the right size
   and still speak a different protocol. Master Control checks the returned ABI before calling the
   table, then the version and fingerprint against the Link this build used. A mismatch stops the
