@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **One walk over the orbs feeds both fields.** The air and the floor each used to make a
+  list of sources every tick. Each present orb now gives its odour and solutes straight to
+  the two solvers in placement order. An orb emptied this tick still gives both until the
+  next tick. The two field digests and each reading in the letter are held to their old bits
+  across a last bite.
+
 - **The periodic hash includes the food.** Two lives with the same bodies could agree even if
   the mouths had eaten different amounts. Every orb now counts, including the last bite's tick
   for a gone orb. On disagreement Clu compares the Disk's food rows as well as its bodies.

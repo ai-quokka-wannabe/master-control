@@ -564,16 +564,24 @@ impl Roster {
         // Every body steps alone against the world first; then every pair that could touch
         // is judged, in id order - the pairs are replayed state too - and stood apart.
         let mut previous_voices: BTreeMap<u32, f32> = BTreeMap::new();
-        // The air first: one step of the odour, every orb that still has food in it emitting, so
-        // the noses below read this tick's field. An orb emptied last tick emits no more.
+        // One walk over the orbs feeds both fields, each in placement order. An orb
+        // emptied last tick emits no more, and one emptied below still emits this tick.
+        crate::field::emit(&self.food, |index, orb| {
+            if let Some(odour) = &mut self.odour {
+                odour.emit(index, orb);
+            }
+            if let Some(solutes) = &mut self.solutes {
+                solutes.emit(index, orb);
+            }
+        });
         if let Some(odour) = &mut self.odour {
-            odour.step(&self.food);
+            odour.diffuse();
         }
         if let Some(heat) = &mut self.heat {
             heat.step();
         }
         if let Some(solutes) = &mut self.solutes {
-            solutes.step(&self.food);
+            solutes.step_with(&[]);
         }
         for (id, resident) in &mut self.residents {
             let intent = sanitise_and_clamp(intent_for(*id), &resident.body.bounds);
@@ -1651,6 +1659,118 @@ mod tests {
         assert!(
             roster.food()[0].gone_tick.is_some(),
             "but the world keeps it, for its lingering odour"
+        );
+    }
+
+    #[test]
+    fn three_orbs_in_a_shared_cell_emit_in_placement_order() {
+        let value = |weights: [f32; 3]| {
+            let food = weights
+                .into_iter()
+                .enumerate()
+                .map(|(i, weight)| crate::food::Orb {
+                    id: i as u32,
+                    centre: [0.0, 0.25, 0.0],
+                    radius: 0.25,
+                    quantity: 1.0,
+                    pattern: [1.0; crate::odour::RECEPTOR_TYPES],
+                    taste: [weight, 0.0, 0.0, 0.0],
+                    gone_tick: None,
+                })
+                .collect();
+            let mut world = Roster::default().with_food(food, 0);
+            world.solutes = Some(crate::solutes::Floor::over(
+                1,
+                2.0,
+                &[0.0],
+                &[0.0; 4],
+                crate::solutes::SoluteSettings {
+                    leach_rate: 1.0,
+                    fade_rate: 0.0,
+                },
+                world.food(),
+                f64::from(TICK_SECONDS),
+            ));
+            world.step(1, |_| Intent::default());
+            world.solutes().expect("floor").field()[0][0].to_bits()
+        };
+        // Two half-ulp contributions disappear separately after one, but add up first in reverse.
+        let tiny = f32::from_bits((127 - 53) << 23);
+        assert_eq!(value([1.0, tiny, tiny]), 0x3f80_0000_0000_0000);
+        assert_eq!(value([tiny, tiny, 1.0]), 0x3f80_0000_0000_0001);
+    }
+
+    #[test]
+    fn the_fields_and_the_turning_heads_letter_keep_their_bits_across_a_last_bite() {
+        // The life hash cannot hold these readings. Keep the two fields and every slot
+        // in the letter on the ticks before, at and after the last bite.
+        let mut roster = Roster::default();
+        assert_eq!(roster.rez(1, shaped(7)), Admission::Embodied);
+        let mouth = crate::food::mouth(&roster.residents[&7].body);
+        let meal = crate::food::Orb {
+            id: 0,
+            centre: mouth,
+            radius: crate::food::ORB_RADIUS,
+            quantity: crate::food::BITE,
+            pattern: [1.0, 0.5, 0.0, 0.25, 0.1, 0.2, 0.3, 0.4],
+            taste: [1.0, 0.1, 0.5, 0.25],
+            gone_tick: None,
+        };
+        let other = crate::food::Orb {
+            id: 1,
+            centre: [mouth[0] + 3.0, mouth[1], mouth[2]],
+            pattern: [0.25, 0.0, 1.0, 0.1, 0.3, 0.2, 0.4, 0.5],
+            taste: [0.2, 0.8, 1.0, 0.3],
+            ..meal
+        };
+        let mut roster = roster.with_food(vec![meal, other], 0x1234);
+        let mut samples = Vec::new();
+        for tick in 1..=10 {
+            let told = roster.step(tick, |_| Intent {
+                turn_rate: 1.0,
+                ..Intent::default()
+            });
+            if tick >= 8 {
+                samples.push((
+                    roster.odour.as_ref().expect("air").air().digest(),
+                    roster.solutes().expect("floor").digest(),
+                    told.letters[0].header.odour.map(f32::to_bits),
+                ));
+            }
+        }
+        assert_eq!(roster.food()[0].gone_tick, Some(9));
+        assert!(roster.food()[1].present());
+        assert_eq!(
+            samples,
+            [
+                (
+                    0xe3c0_1448_58a2_8f90,
+                    0x2c41_2757_ab53_093e,
+                    [
+                        0x3f625ab4, 0x3f55acd0, 0x3f40ca76, 0x3f49c173, 0x3f3e6768, 0x3f472a18,
+                        0x3f4ff380, 0x3f551dea, 0x3f626678, 0x3f55952b, 0x3f443d5d, 0x3f49e59b,
+                        0x3f3f9451, 0x3f479caf, 0x3f50844b, 0x3f55a38d,
+                    ],
+                ),
+                (
+                    0x68be_720b_46b2_112c,
+                    0x21ff_c60f_6f78_a687,
+                    [
+                        0x3f62b687, 0x3f561800, 0x3f41106d, 0x3f4a31cb, 0x3f3ecc6a, 0x3f47971b,
+                        0x3f505863, 0x3f558178, 0x3f62bd32, 0x3f55fc7a, 0x3f445ce1, 0x3f4a4f32,
+                        0x3f3fe8ad, 0x3f47fda3, 0x3f50e09e, 0x3f55fb4b,
+                    ],
+                ),
+                (
+                    0x3b34_77d3_d0e9_10ec,
+                    0x9634_6a8e_00de_245f,
+                    [
+                        0x3f5bbe4a, 0x3f4dd156, 0x3f414b9b, 0x3f4229b4, 0x3f396946, 0x3f405fd8,
+                        0x3f49c5d6, 0x3f4f04dd, 0x3f5bd053, 0x3f4daf6e, 0x3f447281, 0x3f425d6d,
+                        0x3f3ad1dd, 0x3f40fb3d, 0x3f4a86fe, 0x3f4fb7ea,
+                    ],
+                ),
+            ]
         );
     }
 
