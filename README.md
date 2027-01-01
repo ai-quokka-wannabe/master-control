@@ -11,9 +11,9 @@ creature, feeds the ones that find food, and tells everyone connected what happe
 
 ```text
 git submodule update --init    # the wire, external/link
-cargo build
-cargo test                     # unit tests, and whole worlds stood up on loopback
-cargo run --release            # Greetings, Programs! Master Control listening on port 30702.
+cargo build --locked
+cargo test --locked            # unit tests, and whole worlds stood up on loopback
+cargo run --locked --release   # Greetings, Programs! Master Control listening on port 30702.
 ```
 
 - **First contribution?** Pick a [good first issue](https://github.com/ai-quokka-wannabe/master-control/issues?q=is%3Aopen+label%3A%22good+first+issue%22)
@@ -201,7 +201,8 @@ the worm's AFD neurons resolve. With `--floor-gradient 0.5` the floor carries th
 Rust 1.99.1, pinned by `rust-toolchain.toml` and installed by [rustup](https://rustup.rs/) on
 first use; no dependencies. `git submodule update --init` brings the wire
 (`external/link`); `build.rs` builds its cdylib and puts it beside the executable, which is the
-only place this server ever looks for it. `cargo test` runs the unit suite and the integration
+only place this server ever looks for it. At start it checks the table size, client ABI, protocol
+version and fingerprint against the pinned Link. `cargo test --locked` runs the unit suite and the integration
 suite that stands whole worlds up on loopback; `cargo fmt --check` and `cargo clippy
 --all-targets -- -D warnings` are what CI gates on, both platforms.
 

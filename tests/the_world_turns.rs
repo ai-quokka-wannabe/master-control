@@ -1283,11 +1283,16 @@ impl RawCitizen {
             citizen.stream.write_all(b"LNK1").expect("magic written");
         }
         citizen.frame(1, &hello);
-        let mut welcome = [0u8; 3 + 24];
+        let mut welcome = [0u8; 3 + size_of::<master_control::link_dll::Welcome>()];
         citizen
             .stream
             .read_exact(&mut welcome)
             .expect("WELCOME arrives whole");
+        assert_eq!(
+            usize::from(u16::from_le_bytes([welcome[0], welcome[1]])),
+            welcome.len() - 3,
+            "the whole WELCOME, including the reflection attenuation"
+        );
         assert_eq!(
             welcome[2], 2,
             "the answer to HELLO is WELCOME, not {welcome:?}"
@@ -1324,35 +1329,48 @@ impl RawCitizen {
         }
         false
     }
-}
 
-impl RawCitizen {
-    /// Whether the world is still telling us ticks: one read that returns bytes within
-    /// `patience`. Short, so the honest spectator beside us is not reaped for missing PINGs.
-    fn is_still_spoken_to(&mut self, patience: Duration) -> bool {
+    /// Opening rows and old ticks may still be queued after the server drops a connection.
+    /// Only a reply to a new PING proves that the previous frame went through.
+    fn expect_pong(&mut self, nonce: u64) {
+        use master_control::link_dll::{MSG_PING, MSG_PONG};
         use std::io::Read;
-        self.stream
-            .set_read_timeout(Some(patience))
-            .expect("a timeout is settable");
-        let mut sink = [0u8; 4096];
-        matches!(self.stream.read(&mut sink), Ok(read) if read > 0)
+        self.frame(MSG_PING, &nonce.to_le_bytes());
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            assert!(Instant::now() < deadline, "no reply to PING");
+            let mut prefix = [0u8; 3];
+            self.stream.read_exact(&mut prefix).expect("reply header");
+            let size = usize::from(u16::from_le_bytes([prefix[0], prefix[1]]));
+            let mut payload = vec![0u8; size];
+            self.stream.read_exact(&mut payload).expect("reply payload");
+            match prefix[2] {
+                MSG_PONG => {
+                    assert_eq!(payload, nonce.to_le_bytes());
+                    return;
+                }
+                MSG_PING => self.frame(MSG_PONG, &payload),
+                _ => {}
+            }
+        }
     }
 }
 
-/// A well-formed 40-byte ACTIONS payload for the guest, to be corrupted.
+/// A full ACTIONS for the guest, including both sets of joint targets and the reserved word.
 fn actions_bytes(tick: u64, forward: f32) -> Vec<u8> {
-    let mut bytes = Vec::with_capacity(40);
+    let mut bytes = Vec::with_capacity(size_of::<Actions>());
     bytes.extend_from_slice(&tick.to_le_bytes());
     bytes.extend_from_slice(&GUEST_CREATURE_ID.to_le_bytes());
     bytes.extend_from_slice(&forward.to_le_bytes());
-    for _ in 0..5 {
+    for _ in 0..5 + 2 * master_control::link_dll::TRAILING_SEGMENTS_MAX {
         bytes.extend_from_slice(&0.0f32.to_le_bytes());
     }
     bytes.extend_from_slice(&[0u8; 4]);
+    assert_eq!(bytes.len(), size_of::<Actions>());
     bytes
 }
 
-/// A REZ payload: the 32-byte header, then vertices (12 B), triangles (16 B), materials (32 B).
+/// A REZ payload: the 48-byte header, then vertices (12 B), triangles (16 B), materials (32 B).
 /// `claimed_vertex_count` lets the header lie about what follows.
 fn rez_bytes(
     creature_id: u32,
@@ -1371,6 +1389,9 @@ fn rez_bytes(
     bytes.extend_from_slice(&vertex_count.to_le_bytes());
     bytes.extend_from_slice(&u32::try_from(triangles.len()).expect("fits").to_le_bytes());
     bytes.extend_from_slice(&materials.to_le_bytes());
+    bytes.extend_from_slice(&1u32.to_le_bytes()); // a single segment
+    bytes.extend_from_slice(&[0; 12]); // no spacing, swing or torque
+    assert_eq!(bytes.len(), size_of::<Rez>());
     for vertex in vertices {
         for axis in vertex {
             bytes.extend_from_slice(&axis.to_le_bytes());
@@ -1415,7 +1436,7 @@ fn the_world_hangs_up_on_every_malformed_frame_and_keeps_talking_to_the_honest()
 
     let reserved_actions = {
         let mut bytes = actions_bytes(tick + 1, 1.0);
-        bytes[39] = 1;
+        *bytes.last_mut().expect("reserved word") = 1;
         bytes
     };
     let reserved_derez = {
@@ -1423,36 +1444,37 @@ fn the_world_hangs_up_on_every_malformed_frame_and_keeps_talking_to_the_honest()
         bytes[15] = 0xFF;
         bytes
     };
-    // Not a number is not malformed: a buggy brain's NaN reaches the validator, which zeroes
-    // it - the host keeps its wire, and the guest it claimed by steering stands still.
-    for (name, garbage) in [
-        ("a NaN", f32::NAN),
-        ("an infinity", f32::INFINITY),
-        ("a subnormal", 1.0e-40),
-    ] {
-        let mut buggy = RawCitizen::dial(&world, &wire, ROLE_CREATURE_HOST);
-        let (before, states) = await_tick(&mut spectator, tick + 1);
-        let stood = guest_row(&states).position;
-        for offset in 1..=4 {
-            buggy.frame(5, &actions_bytes(before + offset, garbage));
-        }
-        let (later, states) = await_tick(&mut spectator, before + 6);
-        tick = later;
-        let now = guest_row(&states).position;
-        assert!(
-            (now[0] - stood[0]).abs() < 1e-6 && (now[2] - stood[2]).abs() < 1e-6,
-            "{name} moved the guest from {stood:?} to {now:?}"
-        );
-        assert!(
-            buggy.is_still_spoken_to(Duration::from_millis(500)),
-            "{name} is sanitised, not a hang-up"
-        );
-        drop(buggy);
-        let (later, _) = await_tick(&mut spectator, tick + 2);
-        tick = later;
+    // A subnormal is finite and reaches the world's validator. The guest stands still and
+    // the same connection answers a PING after all four intents.
+    let mut buggy = RawCitizen::dial(&world, &wire, ROLE_CREATURE_HOST);
+    let (before, states) = await_tick(&mut spectator, tick + 1);
+    let stood = guest_row(&states).position;
+    for offset in 1..=4 {
+        buggy.frame(5, &actions_bytes(before + offset, 1.0e-40));
     }
+    let (later, states) = await_tick(&mut spectator, before + 6);
+    let now = guest_row(&states).position;
+    assert!(
+        (now[0] - stood[0]).abs() < 1e-6 && (now[2] - stood[2]).abs() < 1e-6,
+        "a subnormal moved the guest from {stood:?} to {now:?}"
+    );
+    buggy.expect_pong(later);
+    drop(buggy);
+    (tick, _) = await_tick(&mut spectator, later + 2);
 
     let attacks: Vec<(&str, u8, u8, Vec<u8>)> = vec![
+        (
+            "ACTIONS with a NaN",
+            ROLE_CREATURE_HOST,
+            5,
+            actions_bytes(tick + 1, f32::NAN),
+        ),
+        (
+            "ACTIONS with an infinity",
+            ROLE_CREATURE_HOST,
+            5,
+            actions_bytes(tick + 1, f32::INFINITY),
+        ),
         (
             "ACTIONS with a nonzero reserved word",
             ROLE_CREATURE_HOST,
@@ -1463,7 +1485,7 @@ fn the_world_hangs_up_on_every_malformed_frame_and_keeps_talking_to_the_honest()
             "ACTIONS one byte short",
             ROLE_CREATURE_HOST,
             5,
-            actions_bytes(tick + 1, 1.0)[..39].to_vec(),
+            actions_bytes(tick + 1, 1.0)[..size_of::<Actions>() - 1].to_vec(),
         ),
         (
             "ACTIONS from a spectator",
@@ -1477,13 +1499,17 @@ fn the_world_hangs_up_on_every_malformed_frame_and_keeps_talking_to_the_honest()
             "a PROPRIOCEPTION letter, which only the world writes",
             ROLE_CREATURE_HOST,
             11,
-            vec![0u8; 32],
+            vec![0u8; size_of::<master_control::link_dll::Proprioception>()],
         ),
         (
             "a WELCOME, which only the world sends",
             ROLE_CREATURE_HOST,
             2,
-            vec![0u8; 24],
+            {
+                let mut bytes = vec![0u8; size_of::<master_control::link_dll::Welcome>()];
+                bytes[8..12].copy_from_slice(&welcome.nominal_dt_seconds.to_le_bytes());
+                bytes
+            },
         ),
         (
             "a REZ whose triangle points past its vertices",
@@ -1545,10 +1571,8 @@ fn the_world_hangs_up_on_every_malformed_frame_and_keeps_talking_to_the_honest()
     // world, and not hung up on.
     let mut honest = RawCitizen::dial(&world, &wire, ROLE_CREATURE_HOST);
     honest.frame(5, &actions_bytes(tick + 2, 1.0));
-    assert!(
-        honest.is_still_spoken_to(Duration::from_millis(500)),
-        "a well-formed frame from raw bytes is welcome"
-    );
+    honest.frame(3, &rez_bytes(305, &cube, &[[0, 1, 2, 0]], 1, None));
+    honest.expect_pong(tick);
 }
 
 #[test]

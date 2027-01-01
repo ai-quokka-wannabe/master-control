@@ -622,6 +622,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The server checks the Link it loaded.** A stale library could return a table of the right size
+  and still speak a different protocol. Master Control checks the returned ABI before calling the
+  table, then the version and fingerprint against the Link this build used. A mismatch stops the
+  world before it opens a recording or accepts a client. A tick leaving the server also has
+  to declare exactly as many creature and food rows as the caller supplied.
+
 - **Smell a body can climb (#76).** Each receptor type is now a population of 21 affinities, log-uniform over five
   decades centred on the old K - the 100,000-fold range over which the real worm follows a point source of diacetyl,
   reached partly with receptors of different affinity (ODR-10 in AWA, another in ASH). A reading is the population's
