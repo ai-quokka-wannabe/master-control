@@ -379,7 +379,9 @@ pub fn step_body(body: &mut Body, staged: Intent, ground: impl Fn(f32, f32) -> f
 
     body.contacts.clear();
 
-    if body.chain.trails() && body.bounds.max_joint_angle > 0.0 {
+    // A chain with no servos still has pivots, gravity and a floor under every segment.
+    // Zero torque already keeps the motors silent.
+    if body.chain.trails() {
         // The articulated body (chain.rs, Etape 8): the head is the chain's first segment and
         // goes where the servos, the pivots, the floor, the risers and gravity take it.
         step_chain_body(body, staged, &ground);

@@ -622,6 +622,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A replacement body keeps its own limits and posture.** A subnormal actuator bound could
+  put a subnormal back into a clamped intent. All five bounds are checked before a body changes.
+  A single body starts level even where the previous host left a chain with its head tipped up.
+  Passive chains settle and step under gravity too, so no trailing foot is left inside a terrace.
+
 - **A citizen has one allowance per tick.** The heartbeat polls more than once between ticks.
   Each poll used to grant another 64 messages. The allowance now lasts until the world steps,
   including the search for a farewell after a failed send. An empty poll costs nothing.
