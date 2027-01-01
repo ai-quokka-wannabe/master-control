@@ -105,9 +105,12 @@ sacred 32 Hz:
   owner in a `PROPRIOCEPTION` letter every tick.
 - **The logs** — `--disk <path>` records the world in the wire's own bytes (rolling over to
   `<stem>.0002.disk` and on at `--disk-roll <MiB>`, each file whole), `--log <path>` records
-  every intent judged and applied and a periodic state hash, and **Clu** (`master-control clu
-  <log> [<disk>]`) re-simulates a log and names the first bit that lies. Each recorded step needs
-  exactly one applied intent per resident, even when the creature coasted.
+  every intent judged and applied and a periodic hash of the bodies and food, including when
+  each orb was eaten. **Clu** (`master-control clu <log> [<disk>]`) re-simulates a log and
+  names the first checkpoint where the hashes differ. With a Disk it compares the fields
+  in that tick's rows. The last bite, taste and odour pattern of each orb enter the hash
+  but stay outside those rows. Each recorded step needs exactly one applied intent per
+  resident, even when the creature coasted.
 - **Food and smell** — glowing orbs placed at world start by the RNG of record (`src/food.rs`), eaten a
   bite per pharynx pump, and an odour field simulated in the Grid's air - a grid of 2 m cells over the floor,
   its risers walls odour does not pass (`src/air.rs`, `src/odour.rs`) - that each creature's two amphids read

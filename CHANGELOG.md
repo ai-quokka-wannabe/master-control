@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **The periodic hash includes the food.** Two lives with the same bodies could agree even if
+  the mouths had eaten different amounts. Every orb now counts, including the last bite's tick
+  for a gone orb. On disagreement Clu compares the Disk's food rows as well as its bodies.
+  The chain golden is re-recorded. Check an older input log with the build that wrote it.
+
 - **A master seed worth the name, and every launch setting in the input log's header.** `--seed <u64>` (and the
   `seed` config key) sets the run's master seed, 0 by default so a default world is unchanged; every seeded draw
   comes from it - the food's placement and taste, the smell's counting noise. The header now carries every launch

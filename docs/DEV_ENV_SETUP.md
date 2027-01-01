@@ -200,8 +200,9 @@ master-control clu [--max-empty-ticks <n>] <log> [<disk>]
 - **Ctrl+C stops the world on request**: the tick in hand finishes, the log gets its `end`
   line, the Disk closes with its farewell, every client is hung up on, the exit is 0. A second
   Ctrl+C ends the process at once, the old way.
-- **Clu** re-simulates a log and compares its hashes with what the world wrote; with the Disk
-  beside it, a disagreement is named creature by creature, bits side by side.
+- **Clu** reports the first checkpoint where the replay and the log disagree.
+  With the Disk beside it, Clu compares the bodies and visible orbs in that tick's rows,
+  bits side by side. The rows omit each orb's last bite, taste and odour pattern.
   With no residents, the fields still change between records. Clu steps at most 1,024 such
   ticks for one gap. The usual hash every 32 ticks keeps even a long life within the limit.
   Check the date on the reported line before allowing a longer gap, for example with

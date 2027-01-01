@@ -16,20 +16,18 @@
 //! Clu: the program that reads the record and finds out what really happened.
 //!
 //! The input log holds everything the world was told and did with it - every body rezzed
-//! with its bounds, every leave, every intent applied at its tick, and a hash of every body on
-//! the beat. Clu re-simulates the world from that log alone, with the same physics under the
-//! same build, and compares its hashes with the logged ones: agreement is the replay claim
-//! made good (TOPOLOGY.md § Determinism and replay, scoped); the first disagreement is where
-//! the world diverged. Given the Disk of the same run, Clu then says *where* in the state:
-//! the Disk's rows at that tick against the re-simulated bodies, floats as hex, because a hash
-//! says that two worlds diverged and only the diff says which bit.
+//! with its bounds, every leave, every intent applied at its tick, and a periodic hash of
+//! the bodies and food. Clu re-simulates the world from that log alone and reports the first
+//! checkpoint whose hash differs. Given the Disk of the same run, Clu compares the fields in
+//! that tick's rows, floats as hex. The rows list only the orbs still present. An orb's last
+//! bite, taste and odour pattern enter the hash but cannot be read from those rows.
 
 use crate::link_dll::{LinkDll, Message};
-use crate::physics::{BodyBounds, state_hash, world_definition};
+use crate::physics::{BodyBounds, world_definition};
 use crate::record::Launch;
 use crate::roster::{Admission, Model, Roster};
 use crate::stager::Intent;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 /// What Clu found.
@@ -795,12 +793,12 @@ fn replay(
                 }
             }
             Record::Hash { tick, hash } => {
-                let resimulated = state_hash(roster.named_bodies());
+                let resimulated = roster.state_hash();
                 if resimulated != hash {
                     let diff = match disk_path {
                         Some(disk) => diff_against_disk(disk, tick, &roster, wire)?,
                         None => vec![
-                            "(no Disk given: re-run with the Disk to see which bit)".to_string(),
+                            "(no Disk given: re-run with the Disk to compare the rows at this checkpoint)".to_string(),
                         ],
                     };
                     let mut diff = diff;
@@ -848,7 +846,7 @@ fn replay(
     })
 }
 
-/// The Disk's rows at `tick` against the re-simulated bodies, every float as its bits.
+/// Compare the bodies and visible orbs at this checkpoint, every float as its bits.
 fn diff_against_disk(
     disk: &Path,
     tick: u64,
@@ -868,7 +866,49 @@ fn diff_against_disk(
     let mut lines = Vec::new();
     loop {
         match replay.poll() {
-            Ok(Some(Message::TickState { header, states, .. })) if header.tick == tick => {
+            Ok(Some(Message::TickState {
+                header,
+                states,
+                foods,
+            })) if header.tick == tick => {
+                // A Disk lists only present orbs. Compare by id, since an eaten orb closes
+                // the gap in the rows that follow it.
+                let mut recorded_ids = BTreeSet::new();
+                for row in &foods {
+                    let id = row.food_id;
+                    if !recorded_ids.insert(id) {
+                        lines.push(format!("food {id} repeated on the Disk"));
+                        continue;
+                    }
+                    let Some(orb) = roster
+                        .food()
+                        .iter()
+                        .find(|orb| orb.id == id && orb.present())
+                    else {
+                        lines.push(format!("food {id} present only on the Disk"));
+                        continue;
+                    };
+                    for (name, recorded, actual) in [
+                        ("x", row.position[0], orb.centre[0]),
+                        ("y", row.position[1], orb.centre[1]),
+                        ("z", row.position[2], orb.centre[2]),
+                        ("radius", row.radius, orb.radius),
+                        ("quantity", row.quantity, orb.quantity),
+                    ] {
+                        if recorded.to_bits() != actual.to_bits() {
+                            lines.push(format!(
+                                "food {id} {name}: recorded {:08X} re-simulated {:08X}",
+                                recorded.to_bits(),
+                                actual.to_bits()
+                            ));
+                        }
+                    }
+                }
+                for orb in roster.food().iter().filter(|orb| orb.present()) {
+                    if !recorded_ids.contains(&orb.id) {
+                        lines.push(format!("food {} present only on re-simulation", orb.id));
+                    }
+                }
                 for state in &states {
                     match roster.resident(state.creature_id) {
                         None => {
@@ -945,7 +985,9 @@ fn diff_against_disk(
                     }
                 }
                 if lines.is_empty() {
-                    lines.push(format!("the Disk's rows at tick {tick} agree bit for bit with the re-simulation: the divergence is in what the rows do not carry"));
+                    lines.push(format!(
+                        "no difference found in the rows compared at tick {tick}. The rows omit an orb's last bite, taste and odour pattern"
+                    ));
                 }
                 return Ok(lines);
             }
@@ -962,6 +1004,87 @@ fn diff_against_disk(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One real Disk and the same two orbs on replay. The caller can change either
+    /// telling independently, including a change invisible in the Disk's rows.
+    fn food_diff(
+        name: &str,
+        change_disk: impl FnOnce(&mut Vec<crate::link_dll::FoodState>),
+        change_replay: impl FnOnce(&mut [crate::food::Orb]),
+    ) -> Vec<String> {
+        use crate::link_dll::{LNK_OK, TickStateHeader};
+        let wire = LinkDll::beside_executable().expect("wire");
+        let scratch = crate::scratch::Scratch::new(name);
+        let mut orbs = crate::food::place(&crate::food::FoodSettings::new(0.014, 0)).expect("food");
+        assert_eq!(orbs.len(), 2);
+        orbs[1].quantity = 0.75;
+        let mut world = Roster::with_the_guest().with_food(orbs, 0);
+        let mut told = world.step(1, |_| Intent::default());
+        change_disk(&mut told.foods);
+        let mut disk = wire
+            .record_open(
+                &scratch.0,
+                wire.world_fingerprint(&world_definition()),
+                0,
+                crate::physics::TICK_SECONDS,
+                crate::DEFAULT_REFLECTION_ATTENUATION,
+                0,
+            )
+            .expect("Disk");
+        let header = TickStateHeader {
+            tick: 1,
+            creature_count: told.rows.len().try_into().expect("guest"),
+            food_count: told.foods.len().try_into().expect("food count"),
+        };
+        assert_eq!(
+            disk.send_tick_state(&header, &told.rows, &told.foods),
+            LNK_OK
+        );
+        drop(disk);
+
+        let mut replay = world.food().to_vec();
+        change_replay(&mut replay);
+        let world = world.with_food(replay, 0);
+        diff_against_disk(&scratch.0, 1, &world, &wire).expect("compare the rows")
+    }
+
+    #[test]
+    fn a_repeated_food_row_does_not_count_as_agreement() {
+        let diff = food_diff("clu-repeated.disk", |rows| rows.push(rows[1]), |_| {});
+        assert_eq!(diff, ["food 1 repeated on the Disk"]);
+    }
+
+    #[test]
+    fn after_an_orb_goes_the_next_quantity_is_compared_by_id() {
+        let diff = food_diff(
+            "clu-one-bit.disk",
+            |_| {},
+            |orbs| {
+                orbs[0].quantity = 0.0;
+                orbs[0].gone_tick = Some(1);
+                orbs[1].quantity = f32::from_bits(orbs[1].quantity.to_bits() ^ 1);
+            },
+        );
+        assert_eq!(
+            diff,
+            [
+                "food 0 present only on the Disk",
+                "food 1 quantity: recorded 3F400000 re-simulated 3F400001",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_difference_in_taste_is_outside_the_disks_rows() {
+        let diff = food_diff(
+            "clu-taste.disk",
+            |_| {},
+            |orbs| {
+                orbs[0].taste[0] = f32::from_bits(orbs[0].taste[0].to_bits() ^ 1);
+            },
+        );
+        assert!(diff[0].contains("taste"), "{diff:?}");
+    }
 
     #[test]
     fn a_climbing_path_is_refused_before_anything_is_read() {

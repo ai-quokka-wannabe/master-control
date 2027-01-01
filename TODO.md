@@ -537,9 +537,9 @@ heartbeat runs, outside the state hash; the chain golden replays unchanged. 0.80
 
 **Still owed:**
 
-- **The food in the state hash**: the wire half is done (above), but the hash still covers
-  the bodies alone. The orbs' quantities and gone ticks are state, so they join the hash, and
-  the goldens are re-recorded with them.
+- [x] **The food in the state hash** (2027-01-01). The orbs in placement order follow the bodies.
+  Every remaining quantity and the whole tick of each last bite are included. Clu compares the visible
+  orbs against the Disk when the hashes disagree. The chain golden is re-recorded with the new hash.
 - [x] **A master seed worth the name** (done 2026-11-04): `--seed <u64>` and the `seed` config key
   (`DEFAULT_MASTER_SEED`, 0, in `lib.rs`, so a world launched without one is unchanged) feed every
   seeded draw - the food's placement and taste, the smell's counting noise. The input log's header
