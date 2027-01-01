@@ -1873,6 +1873,43 @@ fn a_derez_and_a_rez_of_one_identity_in_one_breath_are_told_in_that_order() {
     }
 }
 
+#[test]
+fn clu_reports_the_last_tick_even_when_it_skips_an_empty_tail() {
+    let scratch = Scratch::new("empty-tail");
+    let path = scratch.join("empty.log");
+    let wire = LinkDll::beside_executable().expect("wire");
+    let mut fingerprint = [0u8; 32];
+    (wire.vtable().protocol_fingerprint)(fingerprint.as_mut_ptr());
+    let mut log = master_control::record::InputLog::create(
+        &path,
+        wire.protocol_version(),
+        &fingerprint,
+        wire.world_fingerprint(&world_definition()),
+        0,
+        0,
+        0,
+    )
+    .expect("record");
+    log.launch(&Config::default().launch());
+    log.claim(0, GUEST_CREATURE_ID);
+    log.derez(0, GUEST_CREATURE_ID);
+    log.end(u64::MAX);
+    drop(log);
+
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_master-control"))
+        .args(["clu", "--max-empty-ticks", "0"])
+        .arg(&path)
+        .output()
+        .expect("run Clu");
+    assert!(output.status.success(), "{output:?}");
+    let words = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        words.contains("replay reached tick 18446744073709551615, 0 hashes agreed"),
+        "{words}"
+    );
+    assert!(!words.contains("ticks re-simulated"), "{words}");
+}
+
 /// A bad log is refused, and says why - one corruption, one distinct reason. A replayer that
 /// only proves "a good recording replays" is a tool; one that names what is wrong with a bad
 /// one is a diagnostic.

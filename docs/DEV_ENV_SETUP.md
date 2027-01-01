@@ -152,7 +152,7 @@ master-control [port] [--verbose] [--version] [--disk <path>] [--disk-roll <MiB>
                [--floor-gradient <°C per cm>] [--floor-gradient-direction <degrees>] [--pillar-heat <K>]
                [--config <file>]
                [--leach-rate <per s>] [--solute-fade <per s>]
-master-control clu <log> [<disk>]
+master-control clu [--max-empty-ticks <n>] <log> [<disk>]
 ```
 
 - The one positional argument is the port (default `30702`). It greets - `Greetings, Programs!
@@ -202,6 +202,11 @@ master-control clu <log> [<disk>]
   Ctrl+C ends the process at once, the old way.
 - **Clu** re-simulates a log and compares its hashes with what the world wrote; with the Disk
   beside it, a disagreement is named creature by creature, bits side by side.
+  With no residents, the fields still change between records. Clu steps at most 1,024 such
+  ticks for one gap. The usual hash every 32 ticks keeps even a long life within the limit.
+  Check the date on the reported line before allowing a longer gap, for example with
+  `master-control clu --max-empty-ticks 2048 life.log`. Clu counts an empty tail at `end`
+  without stepping the fields.
 - **The input log's header** states the wire, the world and the build (`protocol`, `world`, `build`,
   `start`, `hash_every`), a legend of `#` lines, and then every launch setting, one line each, floats
   as their bit patterns in hex:
@@ -282,9 +287,12 @@ wall-clock time is dropped and said so. Run the release build for a life worth k
 
 ### Clu refuses the log
 
-Another world (the world fingerprint), another Link protocol, or a log with no `end` line
-(the world was killed rather than asked to stop) - each is said in words. Re-simulate with the
-build that made the log; end the next life with Ctrl+C.
+Check the world fingerprint and Link protocol first. Re-simulate with the build that made the
+log. A missing or repeated intent, a roster change out of order or a body larger than the wire
+allows means the log cannot describe that life.
+
+A log ending after a complete tick without an `end` line can still replay. Clu warns that the
+world stopped without a farewell. End the next life with Ctrl+C.
 
 ---
 
