@@ -90,7 +90,8 @@ sacred 32 Hz:
   the pitch, and roll is locked, a simplification written down. Every vertex of every segment's
   hull meets the floor and the risers for itself, the runners' friction - gliding along,
   ploughing across - turns the wave into propulsion, and every segment that slides scrapes, a
-  scratch event of its own, so a worm can hear its own body. The `PROPRIOCEPTION` letter carries
+  scratch event of its own, so a worm can hear its own body. A scratch from a contact follows
+  the head's pitch as well as its yaw. The `PROPRIOCEPTION` letter carries
   the joint angles, their torques and every segment's contacts. Only the head meets another
   body, hull against hull; the trailing segments do not yet touch one another or other bodies.
 - **The world's own arithmetic** — every transcendental that reaches state (`src/trig.rs`:

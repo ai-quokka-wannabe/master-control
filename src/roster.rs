@@ -776,10 +776,15 @@ fn loudest_scratch(body: &Body) -> Option<(f32, [f32; 3])> {
         if strength >= crate::physics::SCRATCH_THRESHOLD
             && loudest.is_none_or(|(loud, _)| strength > loud)
         {
-            loudest = Some((
-                strength,
-                crate::physics::body_to_world(&contact.position, body.position, body.yaw),
-            ));
+            // The letter locates this contact in the head's frame. Undo its pitch as well
+            // as its yaw, or a head tilted up at a riser sounds from somewhere in the air.
+            let position = if body.pitch == 0.0 {
+                crate::physics::body_to_world(&contact.position, body.position, body.yaw)
+            } else {
+                let offset = crate::chain::Frame::of(body.yaw, body.pitch).offset(contact.position);
+                std::array::from_fn(|axis| body.position[axis] + offset[axis])
+            };
+            loudest = Some((strength, position));
         }
     }
     loudest
@@ -1539,6 +1544,25 @@ mod tests {
             roster.food()[0].gone_tick.is_some(),
             "but the world keeps it, for its lingering odour"
         );
+    }
+
+    #[test]
+    fn a_pitched_heads_scratch_sounds_from_the_contact_in_the_letter() {
+        let mut body = spawned(FIRST_BODY);
+        body.yaw = 0.6;
+        body.pitch = std::f32::consts::FRAC_PI_4;
+        let towards_contact = [0.2, -0.3, 0.5];
+        body.contacts.push(crate::physics::Contact {
+            position: crate::chain::Frame::of(body.yaw, body.pitch).to_body(towards_contact),
+            impulse: [0.0, 1.0, 0.0],
+            slip: [1.0, 0.0, 0.0],
+            ..crate::physics::Contact::default()
+        });
+        let (_, heard) = loudest_scratch(&body).expect("a slide loud enough to hear");
+        for axis in 0..3 {
+            let at = body.position[axis] + towards_contact[axis];
+            assert!((heard[axis] - at).abs() < 1e-6, "axis {axis}: {heard:?}");
+        }
     }
 
     #[test]

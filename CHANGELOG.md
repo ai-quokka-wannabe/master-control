@@ -622,6 +622,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A tilted head sounds from the contact it felt.** The letter gives the point in the
+  head's frame. Restoring only the yaw put the scratch above or below the point drawn.
+  The return to world coordinates now restores the pitch as well.
+
 - **Clu reads the tick on every roster change.** A misplaced claim could alter a replay,
   a second intent for one resident could overwrite the first, and a missing one was silently
   replaced with a coast. Clu now checks the order, asks for one applied intent per resident
