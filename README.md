@@ -26,16 +26,17 @@ cargo run --locked --release   # Greetings, Programs! Master Control listening o
 ```mermaid
 flowchart LR
     gather["gather<br/>ACTIONS, REZ, DEREZ<br/>from every client"] --> judge["judge<br/>the stager accepts<br/>or refuses each"]
-    judge --> physics["physics<br/>clamp each intent, step<br/>every body, stand pairs<br/>apart, drag the chains"]
-    physics --> food["food<br/>every mouth bites<br/>on the pump"]
-    food --> smell["smell<br/>each owned body's<br/>amphids read the field"]
-    smell --> out["TICK_STATE out<br/>the Disk first, then every<br/>client; events, letters"]
+    judge --> fields["fields<br/>the orbs emit, the air<br/>and floor step once"]
+    fields --> physics["physics<br/>clamp each intent, step<br/>every body, stand pairs<br/>apart, settle the chains"]
+    physics --> food["per body<br/>the mouth bites on the pump<br/>and the owner's letter gets<br/>the amphids' readings"]
+    food --> out["TICK_STATE out<br/>the Disk first, then every<br/>client; events, letters"]
 ```
 
 The loop gathers and judges on every turn; a tick steps whenever the wall clock owes one
 (`Heartbeat::run` and `step_one_tick` in [src/heartbeat.rs](src/heartbeat.rs), `Roster::step` in
 [src/roster.rs](src/roster.rs)). Food and smell go body by body in roster order, so two mouths in one orb
-are settled the same way on every replay.
+are settled the same way on every replay. The fields step before the mouths feed. An orb gives
+off its last odour on the tick of its last bite, and its trace lingers in the air afterwards.
 
 ## What Master Control Is
 
@@ -113,8 +114,9 @@ sacred 32 Hz:
   resident, even when the creature coasted.
 - **Food and smell** — glowing orbs placed at world start by the RNG of record (`src/food.rs`), eaten a
   bite per pharynx pump, and an odour field simulated in the Grid's air - a grid of 2 m cells over the floor,
-  its risers walls odour does not pass (`src/air.rs`, `src/odour.rs`) - that each creature's two amphids read
-  as a fraction of receptors bound. Each orb also has a taste - a profile over sugar, salt, acid and bitter -
+  its risers walls odour does not pass (`src/air.rs`, `src/odour.rs`). The [field sampler](src/field.rs)
+  reads it at each of the body's two amphids as a fraction of receptors bound. Each orb also has
+  a taste - a profile over sugar, salt, acid and bitter -
   that it leaches into the floor beneath it, where it diffuses within its terrace and lingers after the orb
   is eaten (`src/solutes.rs`); nothing tastes it yet. See
   [Food and Smell, Drawn](#food-and-smell-drawn) below.

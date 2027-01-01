@@ -362,17 +362,27 @@ pub fn place(settings: &FoodSettings) -> Result<Vec<Orb>, String> {
 /// origin - a chain's segment is its spacing long (chain.rs), a single body its own length.
 #[must_use]
 pub fn mouth(body: &Body) -> [f32; 3] {
-    let half = if body.chain.trails() {
-        0.5 * body.chain.spacing
-    } else {
-        BODY_HALF_LENGTH
-    };
-    let forward = Frame::of(body.yaw, body.pitch).forward;
-    [
-        body.position[0] + forward[0] * half,
-        body.position[1] + forward[1] * half,
-        body.position[2] + forward[2] * half,
-    ]
+    Head::of(body).mouth
+}
+
+/// The head once the body has settled. The mouth and the organs beside it share this frame.
+pub(crate) struct Head<'a> {
+    pub body: &'a Body,
+    pub frame: Frame,
+    pub mouth: [f32; 3],
+}
+
+impl<'a> Head<'a> {
+    pub(crate) fn of(body: &'a Body) -> Self {
+        let half = if body.chain.trails() {
+            0.5 * body.chain.spacing
+        } else {
+            BODY_HALF_LENGTH
+        };
+        let frame = Frame::of(body.yaw, body.pitch);
+        let mouth = std::array::from_fn(|axis| body.position[axis] + frame.forward[axis] * half);
+        Self { body, frame, mouth }
+    }
 }
 
 /// The orb a mouth is in, if any: the first present orb, in id order, whose centre lies closer
