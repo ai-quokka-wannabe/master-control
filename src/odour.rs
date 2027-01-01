@@ -40,7 +40,7 @@
 //! receptor. No direction, no distance, no label: a reading is never a concentration, and a
 //! Program that wants the food must move and compare.
 
-use crate::air::{Air, Cell};
+use crate::air::Air;
 use crate::chain::Frame;
 use crate::food::{Orb, mouth};
 use crate::ground::{GRID_FLOOR_CONFIG, GridFloorConfig};
@@ -191,13 +191,20 @@ impl Field {
 
     /// One step of the air: every orb with food in it emits, in the orbs' order.
     pub fn step(&mut self, orbs: &[Orb]) {
-        let sources: Vec<(usize, Cell)> = orbs
-            .iter()
-            .zip(&self.orb_cells)
-            .filter(|(orb, _)| orb.present())
-            .map(|(orb, &cell)| (cell, orb.pattern.map(|w| EMISSION * f64::from(w))))
-            .collect();
-        self.air.step(&sources);
+        crate::field::emit(orbs, |index, orb| self.emit(index, orb));
+        self.diffuse();
+    }
+
+    /// The roster feeds the air and the floor together in one walk over the orbs.
+    pub(crate) fn emit(&mut self, index: usize, orb: &Orb) {
+        if let Some(&cell) = self.orb_cells.get(index) {
+            self.air
+                .emit(cell, orb.pattern.map(|w| EMISSION * f64::from(w)));
+        }
+    }
+
+    pub(crate) fn diffuse(&mut self) {
+        self.air.step(&[]);
     }
 
     /// The concentration each receptor type meets at a point, molecules per cubic metre.
