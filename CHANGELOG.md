@@ -442,9 +442,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   subnormal, negative-zero and largest-finite intents; replayed ticks, tick 0, `u64::MAX`; a
   body past its extent, a subnormal one, a thousand copies of one point (a point proxy, no
   panic), a body at every cap stepped without stalling; and a citizen that speaks raw bytes at
-  the world's door - NaN and infinite intents sanitised with the host kept and the guest
-  standing still, and fourteen malformed frames each hung up on while the honest spectator
-  never noticed. Breakage rounds on the flush and the extent check, each caught.
+  the world's door. Since protocol 13 the wire refuses non-finite intents. The loopback
+  suite checks sixteen refused frames, including a NaN and an infinity, and the velocity
+  bits on the tick a finite subnormal reached the validator. The honest spectator keeps
+  hearing ticks. Breakage rounds on the flush and the extent check, each caught.
 - **The point proxy's foot slips too.** A bodiless creature's one floor contact reported no
   slip, so a bodiless walker never scratched; it now carries the walk in the body's frame like
   any foot, and the first live walker's footsteps reached the spectator (63 scratches in 64
@@ -621,6 +622,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the API and verified byte-identical to the flagship's.
 
 ### Fixed
+
+- **The loopback citizen speaks today's wire.** Short ACTIONS and REZ payloads masked the
+  actual fields under test. The citizen reads the whole WELCOME, sends both sets of joint
+  targets and the chain declaration, and waits for its own PONG. A few old bytes still in the
+  socket could once pass for a reply. Since protocol 13 the wire refuses a NaN or infinity,
+  while a finite subnormal reaches the world's validator.
 
 - **A tilted head sounds from the contact it felt.** The letter gives the point in the
   head's frame. Restoring only the yaw put the scratch above or below the point drawn.

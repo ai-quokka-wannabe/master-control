@@ -1409,6 +1409,29 @@ fn actions_bytes(tick: u64, forward: f32) -> Vec<u8> {
     bytes
 }
 
+/// The same command on both ticks, so the resend cannot undo the first request.
+fn repeated_speed(tick: u64, speed: f32) -> Vec<u8> {
+    let mut bytes = actions_bytes(tick, speed);
+    let at = std::mem::offset_of!(Actions, previous_forward_speed);
+    bytes[at..at + 4].copy_from_slice(&speed.to_le_bytes());
+    bytes
+}
+
+#[test]
+fn both_speeds_reach_the_wire_and_both_voices_stay_silent() {
+    for speed in [1.0e-40_f32, 0.5] {
+        let bytes = repeated_speed(7, speed);
+        // Link reads these four little-endian words at the protocol's byte offsets.
+        let field = |at: usize| {
+            f32::from_le_bytes(bytes[at..at + 4].try_into().expect("a float")).to_bits()
+        };
+        assert_eq!(field(12), speed.to_bits(), "current speed");
+        assert_eq!(field(24), speed.to_bits(), "previous speed");
+        assert_eq!(field(20), 0, "current voice");
+        assert_eq!(field(32), 0, "previous voice");
+    }
+}
+
 /// A REZ payload: the 48-byte header, then vertices (12 B), triangles (16 B), materials (32 B).
 /// `claimed_vertex_count` lets the header lie about what follows.
 fn rez_bytes(
@@ -1450,8 +1473,47 @@ fn rez_bytes(
 }
 
 #[test]
-fn the_world_hangs_up_on_every_malformed_frame_and_keeps_talking_to_the_honest() {
+fn a_bye_with_a_payload_leaves_the_body_for_the_next_host() {
+    // A genuine farewell also ends the connection. Only a broken frame leaves an orphan.
     let world = World::stand_up(quick_config());
+    let wire = LinkDll::beside_executable().expect("wire");
+    let fingerprint = wire.world_fingerprint(&world_definition());
+    let (mut spectator, _) = wire
+        .connect(&world.address(), ROLE_SPECTATOR, fingerprint, 5_000)
+        .expect("spectator");
+    let mut host = RawCitizen::dial(&world, &wire, ROLE_CREATURE_HOST);
+    let vertices = [[0.0, 0.0, 0.0], [0.1, 0.0, 0.0], [0.0, 0.1, 0.0]];
+    host.frame(3, &rez_bytes(306, &vertices, &[[0, 1, 2, 0]], 1, None));
+    let relayed =
+        |m: &Message| matches!(m, Message::Rez { header, .. } if header.creature_id == 306);
+    await_message(&mut spectator, "the first host's REZ", relayed);
+    host.frame(master_control::link_dll::MSG_BYE, &[0]);
+    assert!(
+        host.was_hung_up_on(),
+        "the world kept talking after a malformed BYE"
+    );
+
+    // A new connection cannot have queued a row from before the hang-up.
+    let (mut successor, welcome) = wire
+        .connect(&world.address(), ROLE_CREATURE_HOST, fingerprint, 5_000)
+        .expect("successor");
+    let (_, states) = await_tick(&mut successor, welcome.current_tick + 1);
+    assert!(
+        states.iter().any(|row| row.creature_id == 306),
+        "the orphan must stay embodied"
+    );
+    rez(&mut successor, 306);
+    await_message(&mut spectator, "the successor's REZ", relayed);
+}
+
+#[test]
+fn the_world_hangs_up_on_every_malformed_frame_and_keeps_talking_to_the_honest() {
+    let scratch = Scratch::new("raw-intents");
+    let path = scratch.join("inputs.log");
+    let world = World::stand_up(Config {
+        input_log: Some(path.clone()),
+        ..quick_config()
+    });
     let wire = LinkDll::beside_executable().expect("wire");
     let (mut spectator, welcome) = wire
         .connect(
@@ -1483,23 +1545,76 @@ fn the_world_hangs_up_on_every_malformed_frame_and_keeps_talking_to_the_honest()
         bytes[15] = 0xFF;
         bytes
     };
-    // A subnormal is finite and reaches the world's validator. The guest stands still and
-    // the same connection answers a PING after all four intents.
+    // An unflushed subnormal cannot move the guest by a whole float at the spawn pad.
+    // Instead compare the velocity bits on the very tick the log says it was applied.
     let mut buggy = RawCitizen::dial(&world, &wire, ROLE_CREATURE_HOST);
-    let (before, states) = await_tick(&mut spectator, tick + 1);
-    let stood = guest_row(&states).position;
-    for offset in 1..=4 {
-        buggy.frame(5, &actions_bytes(before + offset, 1.0e-40));
+    let (start, states) = await_tick(&mut spectator, tick + 1);
+    let still = guest_row(&states).velocity.map(f32::to_bits);
+    tick = start;
+    // Leave at least nine rows queued on purpose. The second spectator measures
+    // the delay in world ticks and never consumes a row from the first one's queue.
+    let (mut clock, _) = wire
+        .connect(
+            &world.address(),
+            ROLE_SPECTATOR,
+            wire.world_fingerprint(&world_definition()),
+            5_000,
+        )
+        .expect("a second spectator");
+    await_tick(&mut clock, start + 9);
+    drop(clock);
+    for speed in [1.0e-40_f32, 0.5] {
+        let deadline = Instant::now() + PATIENCE;
+        let mut sent_after = None;
+        loop {
+            assert!(
+                Instant::now() < deadline,
+                "no fresh speed of {speed} reached the body"
+            );
+            match spectator.poll().expect("the wire stays healthy") {
+                Some(Message::TickState { header, states, .. }) => {
+                    tick = header.tick;
+                    if sent_after.is_none() {
+                        continue;
+                    }
+                    let fresh = format!(
+                        "applied {tick} {GUEST_CREATURE_ID} fresh {:08X} ",
+                        speed.to_bits()
+                    );
+                    let log =
+                        std::fs::read_to_string(&path).expect("input log flushed before the tick");
+                    if log.lines().any(|line| line.starts_with(&fresh)) {
+                        let guest = guest_row(&states);
+                        assert_eq!(guest.vocalisation, 0.0, "tick {tick}");
+                        if speed.is_subnormal() {
+                            assert_eq!(guest.velocity.map(f32::to_bits), still, "tick {tick}");
+                        } else {
+                            // The normal speed on this connection moves the level guest along -z.
+                            assert_eq!(guest.velocity[2], -speed, "tick {tick}");
+                        }
+                        break;
+                    }
+                }
+                Some(Message::Ping(ping)) => {
+                    let _ = spectator.send_pong(ping.nonce);
+                    spectator.flush().expect("flush PONG");
+                }
+                Some(_) => {}
+                None => {
+                    // Once the queue is empty, aim at both steps the stager can accept.
+                    // Retry only after another row, checking every row for a fresh intent.
+                    if sent_after != Some(tick) {
+                        buggy.frame(5, &repeated_speed(tick + 2, speed));
+                        sent_after = Some(tick);
+                    }
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            }
+        }
     }
-    let (later, states) = await_tick(&mut spectator, before + 6);
-    let now = guest_row(&states).position;
-    assert!(
-        (now[0] - stood[0]).abs() < 1e-6 && (now[2] - stood[2]).abs() < 1e-6,
-        "a subnormal moved the guest from {stood:?} to {now:?}"
-    );
-    buggy.expect_pong(later);
+    buggy.expect_pong(tick);
     drop(buggy);
-    (tick, _) = await_tick(&mut spectator, later + 2);
+    (tick, _) = await_tick(&mut spectator, tick + 2);
 
     let attacks: Vec<(&str, u8, u8, Vec<u8>)> = vec![
         (
@@ -1563,10 +1678,16 @@ fn the_world_hangs_up_on_every_malformed_frame_and_keeps_talking_to_the_honest()
             rez_bytes(301, &cube, &[[0, 1, 2, 1]], 1, None),
         ),
         (
-            "a REZ claiming more vertices than the cap, with no bytes behind the claim",
+            "a REZ with a complete row for every vertex, one over the cap",
             ROLE_CREATURE_HOST,
             3,
-            rez_bytes(302, &cube, &[], 0, Some(1_025)),
+            rez_bytes(
+                302,
+                &vec![[0.0; 3]; master_control::link_dll::REZ_MAX_VERTICES as usize + 1],
+                &[],
+                0,
+                None,
+            ),
         ),
         (
             "a REZ whose count and length disagree",
@@ -1585,12 +1706,6 @@ fn the_world_hangs_up_on_every_malformed_frame_and_keeps_talking_to_the_honest()
             ROLE_CREATURE_HOST,
             7,
             reserved_derez,
-        ),
-        (
-            "a BYE that carries a payload",
-            ROLE_CREATURE_HOST,
-            10,
-            vec![0u8; 1],
         ),
     ];
 
@@ -1612,6 +1727,19 @@ fn the_world_hangs_up_on_every_malformed_frame_and_keeps_talking_to_the_honest()
     honest.frame(5, &actions_bytes(tick + 2, 1.0));
     honest.frame(3, &rez_bytes(305, &cube, &[[0, 1, 2, 0]], 1, None));
     honest.expect_pong(tick);
+
+    // A queued tick can predate the final refusal. Only the original spectator seeing
+    // this new body arrive and then stand in the world proves it still hears the world.
+    await_message(
+        &mut spectator,
+        "the control host's REZ",
+        |message| matches!(message, Message::Rez { header, .. } if header.creature_id == 305),
+    );
+    let (_, states) = await_tick(&mut spectator, tick + 1);
+    assert!(
+        states.iter().any(|row| row.creature_id == 305),
+        "the spectator missed the new body"
+    );
 }
 
 #[test]

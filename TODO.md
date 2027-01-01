@@ -76,10 +76,13 @@ that only sends it. Plus the window's arithmetic at the top of u64, which wrappe
 subnormal, negative-zero and largest-finite intents; replayed ticks and u64::MAX; a body past
 its extent, a subnormal body, a thousand copies of one point (a point proxy, no panic), a body
 at every cap stepped without stalling; and a citizen that speaks bytes, not the DLL, at the
-world's own door - NaN and infinite intents sanitised and the host kept, and fourteen
-malformed frames (reserved words, short frames, a spectator's ACTIONS, unknown and reserved
-types, the world's own messages sent back at it, out-of-range indices, lying counts, a NaN
-vertex, a BYE with a payload) each hung up on while the honest spectator never noticed.
+world's own door. Since protocol v13 the wire refuses non-finite intents. A finite subnormal
+reaches the validator and the host can still get a PONG. The world hangs up on malformed
+frames (reserved words, short frames, a spectator's ACTIONS, unknown and reserved types, the
+world's own messages sent back at it, out-of-range indices, lying counts, a NaN vertex or a
+BYE with a payload). After the last refusal the original spectator must hear the control
+host's REZ and then see its new creature in a tick. A tick queued before that refusal proves
+nothing about the connection afterwards.
 
 ## Etape 3b — determinism hardening
 
