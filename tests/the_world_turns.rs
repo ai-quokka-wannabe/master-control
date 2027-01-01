@@ -162,6 +162,45 @@ fn steer(
 }
 
 #[test]
+fn the_message_quota_lasts_until_the_next_tick() {
+    let world = World::stand_up(Config {
+        quota_per_tick: 1,
+        ..quick_config()
+    });
+    let wire = LinkDll::beside_executable().expect("wire");
+    let (mut host, welcome) = wire
+        .connect(
+            &world.address(),
+            ROLE_CREATURE_HOST,
+            wire.world_fingerprint(&world_definition()),
+            5_000,
+        )
+        .expect("host");
+    for id in 7..11 {
+        let (header, vertices, triangles, materials) = a_body(id);
+        assert_eq!(
+            host.send_rez(&header, &vertices, &triangles, &materials),
+            master_control::link_dll::LNK_OK
+        );
+    }
+    host.flush().expect("flush");
+    let mut tick = welcome.current_tick;
+    let mut last_rez = None;
+    for id in 7..11 {
+        await_message(&mut host, "the next REZ", |message| match message {
+            Message::TickState { header, .. } => {
+                tick = header.tick;
+                false
+            }
+            Message::Rez { header, .. } => header.creature_id == id,
+            _ => false,
+        });
+        assert_ne!(last_rez, Some(tick), "two REZ in one tick");
+        last_rez = Some(tick);
+    }
+}
+
+#[test]
 fn a_spectator_is_welcomed_and_the_world_keeps_its_pace() {
     let world = World::stand_up(quick_config());
     let wire = LinkDll::beside_executable().expect("wire");
