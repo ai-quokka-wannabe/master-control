@@ -80,8 +80,10 @@ sacred 32 Hz:
   body is seated by the spawn rule on a spot of its own, and a `REZ` the world will not honour
   is answered with a `REFUSED` letter naming why.
 - **The validator, the only path in** — bounds refused by name, subnormals flushed or refused,
-  a body's extent capped, every malformed frame hung up on at the wire.
-- **The chain** — a creature may be a chain of up to eight segments, articulated: every
+  a body's extent capped, every malformed frame hung up on at the wire. The bounds themselves
+  must be free of subnormals. A single body taking up a pitched chain's place stands level.
+- **The chain** — a creature may have up to eight segments. A passive chain settles under
+  gravity and contact without motor torque. In a chain with working servos, every
   segment, the head included, is a rigid body in three dimensions under gravity, joined to its
   neighbours at ball-joint pivots and solved with XPBD. A servo at every joint drives the yaw
   towards the Program's own joint target with no more than its declared torque; nothing drives

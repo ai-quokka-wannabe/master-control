@@ -322,6 +322,8 @@ impl Roster {
         /// tick, the head's pose following whatever the settle moved.
         fn settle_new_chain(body: &mut Body) {
             if !body.chain.trails() {
+                // A single body stands level even where a pitched head used to stand.
+                body.pitch = 0.0;
                 return;
             }
             body.chain
@@ -576,7 +578,7 @@ impl Roster {
                 continue;
             };
             let body = &mut resident.body;
-            if body.chain.trails() && body.bounds.max_joint_angle > 0.0 {
+            if body.chain.trails() {
                 body.chain
                     .settle_against(body.hull.as_ref(), &crate::physics::floor);
                 let head = body.chain.head();
@@ -855,8 +857,24 @@ fn spawned(bounds: BodyBounds) -> Body {
 /// The declared bounds, admitted only inside the world's own: finite (the wire guarantees),
 /// non-negative - a bound of zero is no such actuator, the Program ABI's own rule, so a worm
 /// declares servos and no velocity actuator and a point proxy the reverse - and no larger
-/// than the world allows. A body that declares no actuator at all sits where it is put.
+/// than the world allows. Without actuators a chain still settles under gravity and contact.
 fn world_bounds(header: &Rez) -> Result<BodyBounds, &'static str> {
+    // A normal intent clamped to a subnormal bound would put a subnormal back into the
+    // world after the validator flushed it. Judge the bounds before a REZ can change a body.
+    for (value, reason) in [
+        (header.max_forward_speed, "max_forward_speed is subnormal"),
+        (header.max_turn_rate, "max_turn_rate is subnormal"),
+        (
+            header.max_vocalisation_strength,
+            "max_vocalisation_strength is subnormal",
+        ),
+        (header.max_joint_angle, "max_joint_angle is subnormal"),
+        (header.max_joint_torque, "max_joint_torque is subnormal"),
+    ] {
+        if value.is_subnormal() {
+            return Err(reason);
+        }
+    }
     if !(header.max_forward_speed >= 0.0 && header.max_forward_speed <= WORLD_MAX_FORWARD_SPEED) {
         return Err("max_forward_speed must lie in [0, 10] m/s");
     }
@@ -950,12 +968,117 @@ mod tests {
     }
 
     #[test]
+    fn a_subnormal_bound_never_replaces_a_residents_body() {
+        let mut roster = Roster::with_the_guest();
+        let original = model(7);
+        assert_eq!(roster.rez(1, original.clone()), Admission::Embodied);
+        for bound in 0..5 {
+            let mut other = original.clone();
+            let header = &mut other.header;
+            let tiny = f32::from_bits(1);
+            match bound {
+                0 => header.max_forward_speed = tiny,
+                1 => header.max_turn_rate = tiny,
+                2 => header.max_vocalisation_strength = tiny,
+                _ => {
+                    header.segment_count = 2;
+                    header.segment_spacing = 0.4;
+                    header.max_forward_speed = 0.0;
+                    header.max_turn_rate = 0.0;
+                    header.max_joint_angle = if bound == 3 { tiny } else { 0.4 };
+                    header.max_joint_torque = if bound == 4 { tiny } else { 1.0 };
+                }
+            }
+            let field = [
+                "max_forward_speed",
+                "max_turn_rate",
+                "max_vocalisation_strength",
+                "max_joint_angle",
+                "max_joint_torque",
+            ][bound];
+            match roster.rez(1, other) {
+                Admission::RefusedBounds(reason) => assert!(reason.contains(field), "{reason}"),
+                other => panic!("expected a refusal for {field}, got {other:?}"),
+            }
+            assert_eq!(roster.resident(7).expect("resident").model, original);
+        }
+        let mut normal = model(8);
+        normal.header.max_forward_speed = f32::MIN_POSITIVE;
+        assert_eq!(roster.rez(1, normal), Admission::Embodied);
+    }
+
+    #[test]
     fn the_world_opens_with_its_own_guest_unowned() {
         let roster = Roster::with_the_guest();
         assert_eq!(roster.len(), 1);
         assert_eq!(roster.owner_of(GUEST_CREATURE_ID), Some(None));
         assert_eq!(roster.owner_of(7), None, "nobody wears 7");
         assert_eq!(roster.models().count(), 1);
+    }
+
+    #[test]
+    fn a_passive_tail_clears_the_terrace_on_adoption_and_on_later_ticks() {
+        for (z, spacing) in [(27.0, 2.0), (25.0, 4.0), (5.0, 0.4)] {
+            let mut roster = Roster::with_the_guest();
+            let id = GUEST_CREATURE_ID;
+            roster.residents.get_mut(&id).expect("guest").body =
+                Body::standing_at(1.0, z, floor(1.0, z), FIRST_BODY);
+            let mut passive = model(id);
+            passive.header.segment_count = 2;
+            passive.header.segment_spacing = spacing;
+            passive.header.max_forward_speed = 0.0;
+            passive.header.max_turn_rate = 0.0;
+            assert_eq!(roster.rez(1, passive), Admission::Adopted);
+            let check_foot = |tick: u64, tail: crate::link_dll::SegmentPose| {
+                let offset = crate::chain::Frame::of(tail.yaw, tail.pitch).offset([
+                    0.0,
+                    -crate::physics::BODY_HALF_HEIGHT,
+                    0.0,
+                ]);
+                let [x, y, z] = std::array::from_fn(|axis| tail.position[axis] + offset[axis]);
+                assert!(
+                    y + 1e-3 >= floor(x, z),
+                    "tick {tick}, foot at {x}, {y}, {z}"
+                );
+            };
+            let adopted = roster.resident(id).expect("adopted");
+            check_foot(0, adopted.body.chain.poses[0]);
+            for tick in 1..=4 {
+                let told = roster.step(tick, |_| Intent::default());
+                check_foot(tick, told.rows[0].segments[0]);
+                assert_eq!(told.letters[0].header.joint_torques, [0.0; 7]);
+            }
+        }
+    }
+
+    #[test]
+    fn a_level_body_never_inherits_a_departed_chains_pitch() {
+        let mut roster = Roster::with_the_guest();
+        let mut chain = model(7);
+        chain.header.segment_count = 2;
+        chain.header.segment_spacing = 0.4;
+        chain.header.max_forward_speed = 0.0;
+        chain.header.max_turn_rate = 0.0;
+        chain.header.max_joint_angle = 0.5;
+        chain.header.max_joint_torque = 1.0;
+        assert_eq!(roster.rez(1, chain), Admission::Embodied);
+        // The first host lost its connection with its head tipped up on a step.
+        let body = &mut roster.residents.get_mut(&7).expect("chain").body;
+        body.pitch = 0.5;
+        body.chain.segments[0].pitch = body.pitch;
+        let position = body.position;
+        assert_eq!(roster.orphan(1), vec![7]);
+        assert_eq!(roster.rez(2, model(7)), Admission::Adopted);
+        let body = &roster.resident(7).expect("adopted").body;
+        assert_eq!(body.position, position);
+        assert_eq!(body.pitch, 0.0);
+        let telling = roster.step(1, |_| Intent::default());
+        let row = telling
+            .rows
+            .iter()
+            .find(|row| row.creature_id == 7)
+            .expect("row");
+        assert_eq!(row.pitch, 0.0);
     }
 
     #[test]
