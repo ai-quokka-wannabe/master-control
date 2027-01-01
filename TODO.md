@@ -399,14 +399,13 @@ rather than trust (the owner's note on Kalman filters belongs to the creature). 
 against segment and against other bodies' hulls is not yet a contact. Goldens re-recorded
 per movement.
 
-**Owed after the riser fix (the 2026-10-29 review of #69), none blocking:**
+**After the riser fix (the 2026-10-29 review of #69), done 2027-01-01:**
 
-- The servo's projection on the vertical takes the cosine of the joint's mean pitch; pitches are not wrapped, so
-  0 and 2 pi average to pi (no torque), and +3 and -3 average to 0 (full torque). Build it from each segment's own
-  cosine instead. It moves the physics, so it comes with a re-recorded golden.
+- [x] The servo now averages the two segments' vertical projections. Zero and a full turn give full torque,
+  while two pitches past upright give none, even if they have opposite signs. The chain golden is re-recorded.
 - [x] Every chain settles at REZ and after separation, including a chain with no servos. Its motors have
   zero torque but its pivots still join the segments and its tail still meets the floor. A single body starts level.
-- A body stood apart from several neighbours is settled once per pair; a deduplicated set would settle it once.
+- [x] A body stood apart from several neighbours is settled once, in id order, on its final pose.
 
 ## Etape 7 — the scrape
 

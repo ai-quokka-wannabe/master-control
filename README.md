@@ -87,7 +87,8 @@ sacred 32 Hz:
   segment, the head included, is a rigid body in three dimensions under gravity, joined to its
   neighbours at ball-joint pivots and solved with XPBD. A servo at every joint drives the yaw
   towards the Program's own joint target with no more than its declared torque; nothing drives
-  the pitch, and roll is locked, a simplification written down. Every vertex of every segment's
+  the pitch, and roll is locked, a simplification written down. The torque available for yaw
+  follows the mean of the two segments' vertical projections. Every vertex of every segment's
   hull meets the floor and the risers for itself, the runners' friction - gliding along,
   ploughing across - turns the wave into propulsion, and every segment that slides scrapes, a
   scratch event of its own, so a worm can hear its own body. A scratch from a contact follows

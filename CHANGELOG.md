@@ -623,6 +623,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A full turn of pitch leaves the servo as strong as it was.** Averaging two angles put
+  level neighbours at zero and a full turn upside down. The solver now averages their two
+  vertical projections. After several neighbours push the same body, the roster settles it
+  against the floor once all the pairs have moved. The chain golden is re-recorded.
+
 - **The loopback citizen speaks today's wire.** Short ACTIONS and REZ payloads masked the
   actual fields under test. The citizen reads the whole WELCOME, sends both sets of joint
   targets and the chain declaration, and waits for its own PONG. A few old bytes still in the
