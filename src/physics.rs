@@ -894,6 +894,36 @@ pub fn state_hash<'a>(bodies: impl IntoIterator<Item = (u32, &'a Body)>) -> u64 
     hasher.finish()
 }
 
+/// Extend the same byte stream with the world's food. An empty orb keeps its identity and
+/// the tick it went, because the world still holds the trace it left.
+pub(crate) fn world_hash<'a>(
+    bodies: impl IntoIterator<Item = (u32, &'a Body)>,
+    food: &[crate::food::Orb],
+) -> u64 {
+    let mut hasher = StateHasher {
+        hash: state_hash(bodies),
+    };
+    hasher.u32(food.len().try_into().expect("the wire caps food"));
+    for orb in food {
+        hasher.u32(orb.id);
+        hasher.floats(&orb.centre);
+        hasher.float(orb.radius);
+        hasher.float(orb.quantity);
+        hasher.floats(&orb.pattern);
+        hasher.floats(&orb.taste);
+        match orb.gone_tick {
+            None => hasher.byte(0),
+            Some(tick) => {
+                hasher.byte(1);
+                for byte in tick.to_le_bytes() {
+                    hasher.byte(byte);
+                }
+            }
+        }
+    }
+    hasher.finish()
+}
+
 /// FNV-1a over bytes, opened with a domain tag so this hash can never equal a hash of anything
 /// else that happens to share its first bytes. Every float enters as its bit pattern - two
 /// values that print alike but differ in the last bit are two states - and every sequence is

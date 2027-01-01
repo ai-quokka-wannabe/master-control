@@ -23,7 +23,7 @@
 //! (`illegal_actions_are_rejected_without_mutation`).
 
 use master_control::link_dll::{Actions, RezMaterial, RezTriangle, RezVertex};
-use master_control::physics::{FIRST_BODY, state_hash};
+use master_control::physics::FIRST_BODY;
 use master_control::roster::{Admission, DerezRefusal, Model, Roster};
 use master_control::stager::{ActionStager, Applied, Intent, Verdict};
 
@@ -118,12 +118,8 @@ fn step(roster: &mut Roster, stager: &mut ActionStager, tick: u64) -> Vec<Applie
 fn every_refusal_leaves_the_world_bit_identical_to_a_twin_that_was_never_asked() {
     let (mut abused, mut abused_stager) = a_world();
     let (mut clean, mut clean_stager) = a_world();
-    let before = state_hash(clean.named_bodies());
-    assert_eq!(
-        state_hash(abused.named_bodies()),
-        before,
-        "twins start alike"
-    );
+    let before = clean.state_hash();
+    assert_eq!(abused.state_hash(), before, "twins start alike");
 
     // The roster's refusals, each by name.
     assert_eq!(
@@ -200,7 +196,7 @@ fn every_refusal_leaves_the_world_bit_identical_to_a_twin_that_was_never_asked()
 
     // Nothing moved at the moment of refusal...
     assert_eq!(
-        state_hash(abused.named_bodies()),
+        abused.state_hash(),
         before,
         "a refusal must not move the state hash"
     );
@@ -220,13 +216,13 @@ fn every_refusal_leaves_the_world_bit_identical_to_a_twin_that_was_never_asked()
             "tick {tick}: the refused intents must not steer anything"
         );
         assert_eq!(
-            state_hash(abused.named_bodies()),
-            state_hash(clean.named_bodies()),
+            abused.state_hash(),
+            clean.state_hash(),
             "tick {tick}: the twins diverged after a refusal"
         );
     }
     assert!(
-        state_hash(clean.named_bodies()) != before,
+        clean.state_hash() != before,
         "a world that never changes proves nothing"
     );
 }

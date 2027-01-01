@@ -32,7 +32,7 @@ use crate::link_dll::{
     Actions, Connection, Derez, Hello, LNK_OK, LinkDll, Listener, Message, PROTOCOL_VERSION,
     ROLE_CREATURE_HOST, ROLE_SPECTATOR, Refused, TickStateHeader, Welcome,
 };
-use crate::physics::{BodyBounds, FIRST_BODY, TICK_SECONDS, state_hash, world_definition};
+use crate::physics::{BodyBounds, FIRST_BODY, TICK_SECONDS, world_definition};
 use crate::record::InputLog;
 use crate::roster::{Admission, DerezRefusal, Model, Roster};
 use crate::script::{blinker_derezzes_at, set_dressing};
@@ -720,7 +720,7 @@ impl Heartbeat {
         if let Some(log) = input_log.as_mut() {
             if self.config.hash_every > 0 && tick.is_multiple_of(u64::from(self.config.hash_every))
             {
-                log.hash(tick, state_hash(self.roster.named_bodies()));
+                log.hash(tick, self.roster.state_hash());
             }
             log.flush();
         }

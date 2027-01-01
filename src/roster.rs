@@ -268,6 +268,13 @@ impl Roster {
         self.heat.as_ref()
     }
 
+    /// The periodic hash the heartbeat writes and Clu checks. The bodies are in id order
+    /// and the orbs in placement order, with eaten orbs retained for their fading traces.
+    #[must_use]
+    pub fn state_hash(&self) -> u64 {
+        crate::physics::world_hash(self.named_bodies(), self.food())
+    }
+
     /// Every orb the world holds, gone ones included (their odour lingers).
     #[must_use]
     pub fn food(&self) -> &[crate::food::Orb] {
@@ -1021,6 +1028,26 @@ mod tests {
         let mut normal = model(8);
         normal.header.max_forward_speed = f32::MIN_POSITIVE;
         assert_eq!(roster.rez(1, normal), Admission::Embodied);
+    }
+
+    #[test]
+    fn every_bite_and_the_whole_tick_of_the_last_bite_reach_the_hash() {
+        let mut world = crate::heartbeat::Config::default()
+            .launch()
+            .roster()
+            .expect("world");
+        let full = world.state_hash();
+        world.food[0].quantity -= crate::food::BITE;
+        let bitten = world.state_hash();
+        assert_ne!(bitten, full);
+        world.food[0].quantity = 0.0;
+        world.food[0].gone_tick = Some(7);
+        let gone = world.state_hash();
+        assert_ne!(gone, bitten);
+        world.food[0].gone_tick = Some(7 + (1_u64 << 32));
+        assert_ne!(gone, world.state_hash());
+        world.food[0].gone_tick = None;
+        assert_ne!(gone, world.state_hash());
     }
 
     #[test]

@@ -2158,6 +2158,19 @@ fn clu_names_every_way_a_log_can_lie() {
         other => panic!("another build's honest log still agrees: {other:?}"),
     }
 
+    // The bodies are unchanged. Removing every orb must still break the first hash.
+    let bare = honest.replacen("food 3DCCCCCD ", "food 00000000 ", 1);
+    assert_ne!(bare, honest);
+    match check(bare) {
+        Ok(master_control::clu::Verdict::Diverged { tick: 8, diff, .. }) => {
+            assert!(
+                diff.iter().any(|line| line.starts_with("food ")),
+                "{diff:?}"
+            );
+        }
+        other => panic!("a different food field must disagree: {other:?}"),
+    }
+
     // A corrupted hash value: a divergence, found on the beat and named.
     let corrupted = honest.replacen("hash 8 ", "hash 8 DEADBEEFDEADBEEF\nhash 8 ", 1);
     assert!(matches!(
