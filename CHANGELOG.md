@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **The mouth and the amphids share one settled head.** The field sampler places each organ
+  from the body that the host sees in this tick's row. Smell is its first user. The two
+  amphids keep their order and each receptor keeps its own noise stream. Link stays at v14.
+
 - **One walk over the orbs feeds both fields.** The air and the floor each used to make a
   list of sources every tick. Each present orb now gives its odour and solutes straight to
   the two solvers in placement order. An orb emptied this tick still gives both until the

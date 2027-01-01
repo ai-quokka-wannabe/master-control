@@ -101,6 +101,17 @@ writes down.
   Each tick the whole settled world goes to every client, and a body's feel - its contacts, its
   joint angles and their torques - goes in a letter to the one host that owns it. Today a
   client connects in one of two roles, a creature host or a spectator.
+- **Two ways to sense one tick.** As ruled on 1 January 2027, what travels in lines shares
+  the Grid's scene tree, ray walk, budgets and return to the host. Radiant warmth and ground
+  probes belong there too when they come. A surface keeps its own responses to light and sound. What spreads goes
+  through one [field sampler](../src/field.rs), whether in the air or in the floor.
+  Master Control owns the fields and the body its organs. On the tick of a last bite the orb
+  still scents the air. Each owned body's nose reads that air at the settled pose in its
+  row. The reading goes in that tick's letter. The host joins it to the picture and sound
+  for that tick. Smell is the first field sense. Air and floor temperature, oxygen, carbon
+  dioxide and taste on the floor wait for their organs.
+  The design lives in the flagship's
+  [ARCHITECTURE.md](https://github.com/ai-quokka-wannabe/tron-grid-lite/blob/main/docs/ARCHITECTURE.md).
 - **The answer sheet never reaches a mind.** The world state this server holds, where every
   body is and the shape of everything, is the answer sheet the arc keeps from every mind. Every
   client is sent each body's place in it every tick, but a Program never sees Master Control at

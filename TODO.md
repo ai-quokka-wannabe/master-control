@@ -498,6 +498,13 @@ so the heartbeat and Clu step it alike; `odour.rs` emits each orb into it and re
 closed form stays as the open-floor reference (within 8%). Outside the state hash; 1.47 ms a tick. Owed next: the
 organ declaration on the wire, then the smoke in the spectator window (the ruling's order).
 
+**Done (2027-01-01), the field sampler.** One walk over the orbs feeds the air and the floor before a mouth
+bites. The mouth and the amphids share the head's settled frame. Smell is the first row in the sampler
+(`odour::SMELL` in [src/odour.rs](src/odour.rs)). It gives the organ positions, the medium's way of measuring
+what reaches each one, the receptor response and the first slot in the creature's noise stream. The
+[sampler](src/field.rs) visits every channel of every organ at this tick. Link v14 fixes two amphids for
+every body. A body's own declaration on the wire is still owed.
+
 **Done (2026-11-04), the floor's solutes.** The world's half of taste (CHEMORECEPTION.md "Taste (ruled
 2026-11-04)"): every orb carries a taste profile over sugar, salt, acid and bitter, drawn from its own stream of
 the food's seed (`food::taste_seed`), so no earlier draw moved and the chain golden replays unchanged.

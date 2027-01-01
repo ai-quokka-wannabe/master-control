@@ -621,7 +621,8 @@ impl Roster {
             let body = &resident.body;
             // The mouth eats, every body in roster order, so two mouths in one orb are settled
             // the same way every run; the last bite empties the orb with its pew.
-            let feeding = crate::food::feed(food, crate::food::mouth(body), *id, tick);
+            let head = crate::food::Head::of(body);
+            let feeding = crate::food::feed(food, head.mouth, *id, tick);
             if let Some(gone) = feeding.gone {
                 events.push(Event {
                     tick: gone.tick,
@@ -730,16 +731,14 @@ impl Roster {
                     // What the gut took in this tick, and what the two amphids smell.
                     intake: feeding.intake,
                     odour: {
-                        let readings = crate::odour::sense(
+                        let readings = crate::odour::SMELL.sample(
                             odour,
-                            body,
+                            &head,
                             crate::physics::creature_seed(master_seed, u64::from(*id)),
                             tick,
                         );
                         let mut flat = [0.0; crate::link_dll::ODOUR_READINGS];
-                        for (slot, reading) in flat.iter_mut().zip(readings.iter().flatten()) {
-                            *slot = *reading;
-                        }
+                        flat.copy_from_slice(readings.as_flattened());
                         flat
                     },
                 };
