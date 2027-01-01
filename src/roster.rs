@@ -33,7 +33,7 @@ use crate::link_dll::{
 };
 use crate::physics::{Body, BodyBounds, FIRST_BODY, floor, sanitise_and_clamp};
 use crate::stager::Intent;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The world's own guest: embodied by Master Control itself at the first tick, unowned, so
 /// the first host to steer it takes it up - the creature every early test steers.
@@ -516,6 +516,37 @@ impl Roster {
         orphaned
     }
 
+    /// Stand touching pairs apart in id order. A body can move more than once, but it only
+    /// needs the settle on its final pose, after all its neighbours have had their turn.
+    fn separate_pairs(&mut self) -> BTreeSet<u32> {
+        let ids: Vec<u32> = self.residents.keys().copied().collect();
+        let mut stood_apart = BTreeSet::new();
+        for (i, &first) in ids.iter().enumerate() {
+            for &second in &ids[i + 1..] {
+                let touching = {
+                    let a = &self.residents[&first].body;
+                    let b = &self.residents[&second].body;
+                    crate::physics::boxes_touch(a, b)
+                };
+                if touching {
+                    let mut a = self.residents[&first].body.clone();
+                    let mut b = self.residents[&second].body.clone();
+                    if crate::physics::separate(&mut a, &mut b) {
+                        // Stacking lifts only the upper body. Both still feel the contact.
+                        for (id, body) in [(first, a), (second, b)] {
+                            let resident = self.residents.get_mut(&id).expect("resident");
+                            if resident.body.position != body.position {
+                                stood_apart.insert(id);
+                            }
+                            resident.body = body;
+                        }
+                    }
+                }
+            }
+        }
+        stood_apart
+    }
+
     /// One tick for every body: the intent each is given (already judged by the stager) is
     /// sanitised and clamped against its own bounds - the validator is the only path in - and
     /// the rows, the voice onsets and each owner's letter are told back, in roster order.
@@ -542,27 +573,7 @@ impl Roster {
             previous_voices.insert(*id, resident.body.vocalisation);
             crate::physics::step_body(&mut resident.body, intent, floor);
         }
-        let ids: Vec<u32> = self.residents.keys().copied().collect();
-        let mut stood_apart: Vec<u32> = Vec::new();
-        for (i, &first) in ids.iter().enumerate() {
-            for &second in &ids[i + 1..] {
-                let touching = {
-                    let a = &self.residents[&first].body;
-                    let b = &self.residents[&second].body;
-                    crate::physics::boxes_touch(a, b)
-                };
-                if touching {
-                    let mut a = self.residents[&first].body.clone();
-                    let mut b = self.residents[&second].body.clone();
-                    if crate::physics::separate(&mut a, &mut b) {
-                        self.residents.get_mut(&first).expect("resident").body = a;
-                        self.residents.get_mut(&second).expect("resident").body = b;
-                        stood_apart.push(first);
-                        stood_apart.push(second);
-                    }
-                }
-            }
-        }
+        let stood_apart = self.separate_pairs();
         // The chains, after the pairs are stood apart: the path each trail follows is the
         // head's settled pose, the one the row carries and the hash covers - and the world
         // has the last word on it, because standing a pair apart knows nothing of the
@@ -1422,6 +1433,76 @@ mod tests {
         ];
         model.header.vertex_count = 8;
         model
+    }
+
+    fn with_a_shaped_chain() -> Roster {
+        let mut roster = Roster::with_the_guest();
+        let mut chain = shaped(7);
+        chain.header.segment_count = 2;
+        chain.header.segment_spacing = 0.5;
+        chain.header.max_forward_speed = 0.0;
+        chain.header.max_turn_rate = 0.0;
+        assert_eq!(roster.rez(1, chain), Admission::Embodied);
+        roster
+    }
+
+    #[test]
+    fn only_the_upper_body_moves_when_a_pair_is_stacked() {
+        let mut roster = with_a_shaped_chain();
+        assert_eq!(roster.rez(1, shaped(8)), Admission::Embodied);
+        let lower = roster.residents[&7].body.position;
+        let upper = &mut roster.residents.get_mut(&8).expect("upper").body;
+        upper.position = lower;
+        upper.position[1] += 0.4;
+        upper.velocity[1] = -1.0;
+        let moved = roster.separate_pairs();
+        assert_eq!(moved, BTreeSet::from([8]));
+        assert_eq!(roster.residents[&7].body.position, lower);
+        assert!(roster.residents[&8].body.position[1] > lower[1] + 0.4);
+        assert_eq!(roster.residents[&8].body.velocity[1], 0.0);
+        for id in [7, 8] {
+            assert!(!roster.residents[&id].body.contacts.is_empty());
+        }
+    }
+
+    #[test]
+    fn two_neighbours_move_the_chain_but_it_settles_once_in_the_step() {
+        let mut roster = with_a_shaped_chain();
+        let head = roster.residents[&7].body.position;
+        for id in [8, 9] {
+            assert_eq!(roster.rez(1, shaped(id)), Admission::Embodied);
+            roster
+                .residents
+                .get_mut(&id)
+                .expect("neighbour")
+                .body
+                .position = head;
+        }
+        let before = roster.residents[&7].body.chain.settle_calls;
+        roster.step(1, |_| Intent::default());
+        let chain = &roster.residents[&7].body;
+        let pushes = chain.contacts.iter().filter(|c| c.normal[1].abs() < 0.5);
+        assert_eq!(pushes.count(), 2);
+        assert_eq!(chain.chain.settle_calls - before, 1);
+    }
+
+    #[test]
+    fn several_neighbours_only_put_a_body_down_to_settle_once() {
+        let mut roster = Roster::with_the_guest();
+        for id in 7..=9 {
+            assert_eq!(roster.rez(1, shaped(id)), Admission::Embodied);
+        }
+        let position = roster.resident(7).expect("first").body.position;
+        for id in 8..=9 {
+            roster
+                .residents
+                .get_mut(&id)
+                .expect("neighbour")
+                .body
+                .position = position;
+        }
+        let moved: Vec<_> = roster.separate_pairs().into_iter().collect();
+        assert_eq!(moved, vec![7, 8, 9]);
     }
 
     #[test]
