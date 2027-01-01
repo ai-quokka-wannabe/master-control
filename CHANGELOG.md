@@ -622,6 +622,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Clu reads the tick on every roster change.** A misplaced claim could alter a replay,
+  a second intent for one resident could overwrite the first, and a missing one was silently
+  replaced with a coast. Clu now checks the order, asks for one applied intent per resident
+  and holds a recorded body's vertex count to the limit the wire allows.
+  A hash must precede roster changes at its tick. A mistyped date after the last resident
+  left could keep Clu stepping the fields for years. Clu counts an empty tail directly and
+  limits other empty gaps to 1,024 ticks apiece unless the operator sets `--max-empty-ticks`.
+
 - **A replacement body keeps its own limits and posture.** A subnormal actuator bound could
   put a subnormal back into a clamped intent. All five bounds are checked before a body changes.
   A single body starts level even where the previous host left a chain with its head tipped up.

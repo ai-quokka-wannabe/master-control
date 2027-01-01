@@ -104,7 +104,8 @@ sacred 32 Hz:
 - **The logs** — `--disk <path>` records the world in the wire's own bytes (rolling over to
   `<stem>.0002.disk` and on at `--disk-roll <MiB>`, each file whole), `--log <path>` records
   every intent judged and applied and a periodic state hash, and **Clu** (`master-control clu
-  <log> [<disk>]`) re-simulates a log and names the first bit that lies.
+  <log> [<disk>]`) re-simulates a log and names the first bit that lies. Each recorded step needs
+  exactly one applied intent per resident, even when the creature coasted.
 - **Food and smell** — glowing orbs placed at world start by the RNG of record (`src/food.rs`), eaten a
   bite per pharynx pump, and an odour field simulated in the Grid's air - a grid of 2 m cells over the floor,
   its risers walls odour does not pass (`src/air.rs`, `src/odour.rs`) - that each creature's two amphids read
@@ -131,6 +132,10 @@ master-control [port] [--verbose] [--version] [--disk <path>] [--disk-roll <MiB>
 `--seed` is the run's master seed (0 by default): another seed, other food in other places. With `--log`, the
 input log's header carries the seed and every other launch setting, and Clu builds exactly the world that ran
 from them.
+
+Clu normally steps at most 1,024 empty ticks between records. For a known longer gap, use
+`master-control clu --max-empty-ticks 2048 life.log`, giving the number of ticks to allow.
+An empty stretch ending with the world's farewell needs no such allowance.
 
 Then, from a tron-grid-lite build: `TronGridLite --window` to watch, or `TronGridLite --program
 <name>` to host a creature — the constellation on one machine.
