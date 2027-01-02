@@ -407,6 +407,25 @@ per movement.
   zero torque but its pivots still join the segments and its tail still meets the floor. A single body starts level.
 - [x] A body stood apart from several neighbours is settled once, in id order, on its final pose.
 
+**Owed: every joint a servo** (ruled 2027-01-02, to be designed in the flagship's
+[TODO.md § Etape 13](https://github.com/ai-quokka-wannabe/tron-grid-lite/blob/main/TODO.md), question 8). A body moves
+only by its joints and by physics. The sideways bend is driven today, with one pair of bounds for the whole chain.
+Waiting for the design and for the version of Link that carries it:
+
+- [ ] a bounded servo on the up-and-down bend, which nothing drives today; a servo with no torque leaves it free to
+  swing between its declared stops, and `REZ` accepts stops without torque
+- [ ] each declared joint checked at `REZ`, the two segments it connects and the bounds of each axis, and the solver's
+  pivots and servos built from it instead of from the order of the chain
+- [ ] every target, the resent ones too, held to the bounds of its own axis before it is used
+- [ ] in the letter, for each axis: the angle the joint reached, its rate and the torque its servo bears, all three from
+  the solver
+- [ ] the direct forward speed and turn rate retired, for a body of one segment too
+- [ ] the declared joints, their bounds and the applied targets in the input log, so that Clu replays them
+- [ ] a test that changing one target changes that servo's command alone and that its joint, free to move, follows; the
+  neighbours may be dragged along, as the segments are shared
+- [ ] a test that no command but a servo's torque moves a body that has settled, alone, on level ground: a chain with no
+  torque stays put whatever its targets ask, and a body of one segment stays put whatever its client sends
+
 ## Etape 7 — the scrape
 
 **The owner's ruling (2026-08-26)**: as it undulates, the sharp spikes of the icosahedra scrape
