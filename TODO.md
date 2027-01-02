@@ -412,14 +412,15 @@ per movement.
 only by its joints and by physics. The sideways bend is driven today, with one pair of bounds for the whole chain.
 Waiting for the design and for the version of Link that carries it:
 
-- [ ] a bounded servo on the up-and-down bend, which nothing drives today; a servo with no torque leaves it as free as it
-  is now
+- [ ] a bounded servo on the up-and-down bend, which nothing drives today; a servo with no torque leaves it free to
+  swing between its declared stops
 - [ ] the bounds of each declared axis checked at `REZ` and held by the solver, the sideways ones included
 - [ ] in the letter, for each axis: the angle the joint reached, its rate and the torque its servo bears, all three from
   the solver
 - [ ] the direct forward speed and turn rate retired, for a body of one segment too
-- [ ] a test that two runs with the same joint targets and different forward and turn requests are the same to the bit,
-  and that a body at rest on level ground with idle servos does not drift
+- [ ] the declared joints, their bounds and the applied targets in the input log, so that Clu replays them
+- [ ] a test that each target moves its own joint and no other servo, and that a chain and a body of one segment, at rest
+  on level ground with idle servos, do not drift
 
 ## Etape 7 — the scrape
 
