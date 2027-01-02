@@ -423,8 +423,8 @@ Waiting for the design and for the version of Link that carries it:
 - [ ] the declared joints, their bounds and the applied targets in the input log, so that Clu replays them
 - [ ] a test that changing one target changes that servo's command alone and that its joint, free to move, follows; the
   neighbours may be dragged along, as the segments are shared
-- [ ] a test that nothing but a servo's torque moves a body at rest on level ground: a chain with no torque stays put
-  whatever its targets ask, and a body of one segment stays put whatever its client sends
+- [ ] a test that no command but a servo's torque moves a body that has settled, alone, on level ground: a chain with no
+  torque stays put whatever its targets ask, and a body of one segment stays put whatever its client sends
 
 ## Etape 7 — the scrape
 
