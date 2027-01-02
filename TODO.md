@@ -413,7 +413,7 @@ only by its joints and by physics. The sideways bend is driven today, with one p
 Waiting for the design and for the version of Link that carries it:
 
 - [ ] a bounded servo on the up-and-down bend, which nothing drives today; a servo with no torque leaves it free to
-  swing between its declared stops
+  swing between its declared stops, and `REZ` accepts stops without torque
 - [ ] each declared joint checked at `REZ`, the two segments it connects and the bounds of each axis, and the solver's
   pivots and servos built from it instead of from the order of the chain
 - [ ] every target, the resent ones too, held to the bounds of its own axis before it is used
@@ -423,7 +423,8 @@ Waiting for the design and for the version of Link that carries it:
 - [ ] the declared joints, their bounds and the applied targets in the input log, so that Clu replays them
 - [ ] a test that changing one target changes that servo's command alone and that its joint, free to move, follows; the
   neighbours may be dragged along, as the segments are shared
-- [ ] a test that a chain and a body of one segment, at rest on level ground with idle servos, do not drift
+- [ ] a test that nothing but a servo's torque moves a body at rest on level ground: a chain with no torque stays put
+  whatever its targets ask, and a body of one segment stays put whatever its client sends
 
 ## Etape 7 — the scrape
 
