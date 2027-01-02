@@ -407,15 +407,19 @@ per movement.
   zero torque but its pivots still join the segments and its tail still meets the floor. A single body starts level.
 - [x] A body stood apart from several neighbours is settled once, in id order, on its final pose.
 
-**Owed: every joint a servo** (ruled 2027-01-02, designed in the flagship's
+**Owed: every joint a servo** (ruled 2027-01-02, to be designed in the flagship's
 [TODO.md § Etape 13](https://github.com/ai-quokka-wannabe/tron-grid-lite/blob/main/TODO.md), question 8). A body moves
-only by its joints and by physics. The sideways bend is done. Waiting for the design and for Link's next version:
+only by its joints and by physics. The sideways bend is driven today, with one pair of bounds for the whole chain.
+Waiting for the design and for the version of Link that carries it:
 
 - [ ] a bounded servo on the up-and-down bend, which nothing drives today; a servo with no torque leaves it as free as it
   is now
-- [ ] each joint's rate in the letter, taken from the solver and not from the poses
-- [ ] a test that a body with every servo at rest gains no speed of its own, and that no intent can move a jointed body
-  except through its joints
+- [ ] the bounds of each declared axis checked at `REZ` and held by the solver, the sideways ones included
+- [ ] in the letter, for each axis: the angle the joint reached, its rate and the torque its servo bears, all three from
+  the solver
+- [ ] the direct forward speed and turn rate retired, for a body of one segment too
+- [ ] a test that two runs with the same joint targets and different forward and turn requests are the same to the bit,
+  and that a body at rest on level ground with idle servos does not drift
 
 ## Etape 7 — the scrape
 
