@@ -11,9 +11,9 @@ creature, feeds the ones that find food, and tells everyone connected what happe
 
 ```text
 git submodule update --init    # the wire, external/link
-cargo build
-cargo test                     # unit tests, and whole worlds stood up on loopback
-cargo run --release            # Greetings, Programs! Master Control listening on port 30702.
+cargo build --locked
+cargo test --locked            # unit tests, and whole worlds stood up on loopback
+cargo run --locked --release   # Greetings, Programs! Master Control listening on port 30702.
 ```
 
 - **First contribution?** Pick a [good first issue](https://github.com/ai-quokka-wannabe/master-control/issues?q=is%3Aopen+label%3A%22good+first+issue%22)
@@ -26,16 +26,17 @@ cargo run --release            # Greetings, Programs! Master Control listening o
 ```mermaid
 flowchart LR
     gather["gather<br/>ACTIONS, REZ, DEREZ<br/>from every client"] --> judge["judge<br/>the stager accepts<br/>or refuses each"]
-    judge --> physics["physics<br/>clamp each intent, step<br/>every body, stand pairs<br/>apart, drag the chains"]
-    physics --> food["food<br/>every mouth bites<br/>on the pump"]
-    food --> smell["smell<br/>each owned body's<br/>amphids read the field"]
-    smell --> out["TICK_STATE out<br/>the Disk first, then every<br/>client; events, letters"]
+    judge --> fields["fields<br/>the orbs emit, the air<br/>and floor step once"]
+    fields --> physics["physics<br/>clamp each intent, step<br/>every body, stand pairs<br/>apart, settle the chains"]
+    physics --> food["per body<br/>the mouth bites on the pump<br/>and the owner's letter gets<br/>the amphids' readings"]
+    food --> out["TICK_STATE out<br/>the Disk first, then every<br/>client; events, letters"]
 ```
 
 The loop gathers and judges on every turn; a tick steps whenever the wall clock owes one
 (`Heartbeat::run` and `step_one_tick` in [src/heartbeat.rs](src/heartbeat.rs), `Roster::step` in
 [src/roster.rs](src/roster.rs)). Food and smell go body by body in roster order, so two mouths in one orb
-are settled the same way on every replay.
+are settled the same way on every replay. The fields step before the mouths feed. An orb gives
+off its last odour on the tick of its last bite, and its trace lingers in the air afterwards.
 
 ## What Master Control Is
 
@@ -71,22 +72,28 @@ hosts through the very Link DLL every TronGrid Lite loads, and steps one simulat
 sacred 32 Hz:
 
 - **The heartbeat** — the pacing accumulator with its clamp and its loud lag counter, the
-  acceptance window with idempotent dedupe, the silence rules, keepalive reaping, the minimal
-  flood posture.
+  acceptance window with idempotent dedupe, the silence rules, keepalive reaping and a limit
+  of 64 messages from each client per tick, shared across every poll. After a failed send the
+  world looks for a queued `BYE` within the remaining allowance. If it finds none, the failure
+  counts as a crash even if a farewell was waiting further back.
 - **The roster of record** — a host's `REZ` embodies a creature (or adopts an orphan), `DEREZ`
   and `BYE` are a leave, a crash leaves the body on the neutral reflex for the next host; every
   body is seated by the spawn rule on a spot of its own, and a `REZ` the world will not honour
   is answered with a `REFUSED` letter naming why.
 - **The validator, the only path in** — bounds refused by name, subnormals flushed or refused,
-  a body's extent capped, every malformed frame hung up on at the wire.
-- **The chain** — a creature may be a chain of up to eight segments, articulated: every
+  a body's extent capped, every malformed frame hung up on at the wire. The bounds themselves
+  must be free of subnormals. A single body taking up a pitched chain's place stands level.
+- **The chain** — a creature may have up to eight segments. A passive chain settles under
+  gravity and contact without motor torque. In a chain with working servos, every
   segment, the head included, is a rigid body in three dimensions under gravity, joined to its
   neighbours at ball-joint pivots and solved with XPBD. A servo at every joint drives the yaw
   towards the Program's own joint target with no more than its declared torque; nothing drives
-  the pitch, and roll is locked, a simplification written down. Every vertex of every segment's
+  the pitch, and roll is locked, a simplification written down. The torque available for yaw
+  follows the mean of the two segments' vertical projections. Every vertex of every segment's
   hull meets the floor and the risers for itself, the runners' friction - gliding along,
   ploughing across - turns the wave into propulsion, and every segment that slides scrapes, a
-  scratch event of its own, so a worm can hear its own body. The `PROPRIOCEPTION` letter carries
+  scratch event of its own, so a worm can hear its own body. A scratch from a contact follows
+  the head's pitch as well as its yaw. The `PROPRIOCEPTION` letter carries
   the joint angles, their torques and every segment's contacts. Only the head meets another
   body, hull against hull; the trailing segments do not yet touch one another or other bodies.
 - **The world's own arithmetic** — every transcendental that reaches state (`src/trig.rs`:
@@ -99,12 +106,17 @@ sacred 32 Hz:
   owner in a `PROPRIOCEPTION` letter every tick.
 - **The logs** — `--disk <path>` records the world in the wire's own bytes (rolling over to
   `<stem>.0002.disk` and on at `--disk-roll <MiB>`, each file whole), `--log <path>` records
-  every intent judged and applied and a periodic state hash, and **Clu** (`master-control clu
-  <log> [<disk>]`) re-simulates a log and names the first bit that lies.
+  every intent judged and applied and a periodic hash of the bodies and food, including when
+  each orb was eaten. **Clu** (`master-control clu <log> [<disk>]`) re-simulates a log and
+  names the first checkpoint where the hashes differ. With a Disk it compares the fields
+  in that tick's rows. The last bite, taste and odour pattern of each orb enter the hash
+  but stay outside those rows. Each recorded step needs exactly one applied intent per
+  resident, even when the creature coasted.
 - **Food and smell** — glowing orbs placed at world start by the RNG of record (`src/food.rs`), eaten a
   bite per pharynx pump, and an odour field simulated in the Grid's air - a grid of 2 m cells over the floor,
-  its risers walls odour does not pass (`src/air.rs`, `src/odour.rs`) - that each creature's two amphids read
-  as a fraction of receptors bound. Each orb also has a taste - a profile over sugar, salt, acid and bitter -
+  its risers walls odour does not pass (`src/air.rs`, `src/odour.rs`). The [field sampler](src/field.rs)
+  reads it at each of the body's two amphids as a fraction of receptors bound. Each orb also has
+  a taste - a profile over sugar, salt, acid and bitter -
   that it leaches into the floor beneath it, where it diffuses within its terrace and lingers after the orb
   is eaten (`src/solutes.rs`); nothing tastes it yet. See
   [Food and Smell, Drawn](#food-and-smell-drawn) below.
@@ -127,6 +139,10 @@ master-control [port] [--verbose] [--version] [--disk <path>] [--disk-roll <MiB>
 `--seed` is the run's master seed (0 by default): another seed, other food in other places. With `--log`, the
 input log's header carries the seed and every other launch setting, and Clu builds exactly the world that ran
 from them.
+
+Clu normally steps at most 1,024 empty ticks between records. For a known longer gap, use
+`master-control clu --max-empty-ticks 2048 life.log`, giving the number of ticks to allow.
+An empty stretch ending with the world's farewell needs no such allowance.
 
 Then, from a tron-grid-lite build: `TronGridLite --window` to watch, or `TronGridLite --program
 <name>` to host a creature — the constellation on one machine.
@@ -201,7 +217,8 @@ the worm's AFD neurons resolve. With `--floor-gradient 0.5` the floor carries th
 Rust 1.99.1, pinned by `rust-toolchain.toml` and installed by [rustup](https://rustup.rs/) on
 first use; no dependencies. `git submodule update --init` brings the wire
 (`external/link`); `build.rs` builds its cdylib and puts it beside the executable, which is the
-only place this server ever looks for it. `cargo test` runs the unit suite and the integration
+only place this server ever looks for it. At start it checks the table size, client ABI, protocol
+version and fingerprint against the pinned Link. `cargo test --locked` runs the unit suite and the integration
 suite that stands whole worlds up on loopback; `cargo fmt --check` and `cargo clippy
 --all-targets -- -D warnings` are what CI gates on, both platforms.
 

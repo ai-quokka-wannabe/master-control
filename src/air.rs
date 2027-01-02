@@ -833,16 +833,21 @@ impl<const N: usize> Air<N> {
         sum
     }
 
+    /// Add one source to this step's working storage, in units per second per channel.
+    pub(crate) fn emit(&mut self, cell: usize, rate: [f64; N]) {
+        let scale = self.dt / self.volume[cell];
+        for (slot, r) in self.work[cell].iter_mut().zip(rate) {
+            *slot += scale * r;
+        }
+    }
+
     /// One step: every source emits into its cell at its rate per channel (units per second) -
     /// in the order given - and the field diffuses, decays and leaves by the open edges.
     pub fn step(&mut self, sources: &[(usize, [f64; N])]) {
-        // The working storage starts every step at zero; the sources go in first, then what
-        // every held cell is given by its hold (what it gives back is in its stencil).
+        // A caller can have put the sources straight into the working storage already.
+        // The held cells come last, with what each gives back in its stencil.
         for &(cell, rate) in sources {
-            let scale = self.dt / self.volume[cell];
-            for (slot, r) in self.work[cell].iter_mut().zip(rate) {
-                *slot += scale * r;
-            }
+            self.emit(cell, rate);
         }
         for hold in &self.holds {
             let scale = self.dt * hold.rate;

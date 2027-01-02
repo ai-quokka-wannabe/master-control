@@ -162,6 +162,45 @@ fn steer(
 }
 
 #[test]
+fn the_message_quota_lasts_until_the_next_tick() {
+    let world = World::stand_up(Config {
+        quota_per_tick: 1,
+        ..quick_config()
+    });
+    let wire = LinkDll::beside_executable().expect("wire");
+    let (mut host, welcome) = wire
+        .connect(
+            &world.address(),
+            ROLE_CREATURE_HOST,
+            wire.world_fingerprint(&world_definition()),
+            5_000,
+        )
+        .expect("host");
+    for id in 7..11 {
+        let (header, vertices, triangles, materials) = a_body(id);
+        assert_eq!(
+            host.send_rez(&header, &vertices, &triangles, &materials),
+            master_control::link_dll::LNK_OK
+        );
+    }
+    host.flush().expect("flush");
+    let mut tick = welcome.current_tick;
+    let mut last_rez = None;
+    for id in 7..11 {
+        await_message(&mut host, "the next REZ", |message| match message {
+            Message::TickState { header, .. } => {
+                tick = header.tick;
+                false
+            }
+            Message::Rez { header, .. } => header.creature_id == id,
+            _ => false,
+        });
+        assert_ne!(last_rez, Some(tick), "two REZ in one tick");
+        last_rez = Some(tick);
+    }
+}
+
+#[test]
 fn a_spectator_is_welcomed_and_the_world_keeps_its_pace() {
     let world = World::stand_up(quick_config());
     let wire = LinkDll::beside_executable().expect("wire");
@@ -1283,11 +1322,16 @@ impl RawCitizen {
             citizen.stream.write_all(b"LNK1").expect("magic written");
         }
         citizen.frame(1, &hello);
-        let mut welcome = [0u8; 3 + 24];
+        let mut welcome = [0u8; 3 + size_of::<master_control::link_dll::Welcome>()];
         citizen
             .stream
             .read_exact(&mut welcome)
             .expect("WELCOME arrives whole");
+        assert_eq!(
+            usize::from(u16::from_le_bytes([welcome[0], welcome[1]])),
+            welcome.len() - 3,
+            "the whole WELCOME, including the reflection attenuation"
+        );
         assert_eq!(
             welcome[2], 2,
             "the answer to HELLO is WELCOME, not {welcome:?}"
@@ -1324,35 +1368,71 @@ impl RawCitizen {
         }
         false
     }
-}
 
-impl RawCitizen {
-    /// Whether the world is still telling us ticks: one read that returns bytes within
-    /// `patience`. Short, so the honest spectator beside us is not reaped for missing PINGs.
-    fn is_still_spoken_to(&mut self, patience: Duration) -> bool {
+    /// Opening rows and old ticks may still be queued after the server drops a connection.
+    /// Only a reply to a new PING proves that the previous frame went through.
+    fn expect_pong(&mut self, nonce: u64) {
+        use master_control::link_dll::{MSG_PING, MSG_PONG};
         use std::io::Read;
-        self.stream
-            .set_read_timeout(Some(patience))
-            .expect("a timeout is settable");
-        let mut sink = [0u8; 4096];
-        matches!(self.stream.read(&mut sink), Ok(read) if read > 0)
+        self.frame(MSG_PING, &nonce.to_le_bytes());
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            assert!(Instant::now() < deadline, "no reply to PING");
+            let mut prefix = [0u8; 3];
+            self.stream.read_exact(&mut prefix).expect("reply header");
+            let size = usize::from(u16::from_le_bytes([prefix[0], prefix[1]]));
+            let mut payload = vec![0u8; size];
+            self.stream.read_exact(&mut payload).expect("reply payload");
+            match prefix[2] {
+                MSG_PONG => {
+                    assert_eq!(payload, nonce.to_le_bytes());
+                    return;
+                }
+                MSG_PING => self.frame(MSG_PONG, &payload),
+                _ => {}
+            }
+        }
     }
 }
 
-/// A well-formed 40-byte ACTIONS payload for the guest, to be corrupted.
+/// A full ACTIONS for the guest, including both sets of joint targets and the reserved word.
 fn actions_bytes(tick: u64, forward: f32) -> Vec<u8> {
-    let mut bytes = Vec::with_capacity(40);
+    let mut bytes = Vec::with_capacity(size_of::<Actions>());
     bytes.extend_from_slice(&tick.to_le_bytes());
     bytes.extend_from_slice(&GUEST_CREATURE_ID.to_le_bytes());
     bytes.extend_from_slice(&forward.to_le_bytes());
-    for _ in 0..5 {
+    for _ in 0..5 + 2 * master_control::link_dll::TRAILING_SEGMENTS_MAX {
         bytes.extend_from_slice(&0.0f32.to_le_bytes());
     }
     bytes.extend_from_slice(&[0u8; 4]);
+    assert_eq!(bytes.len(), size_of::<Actions>());
     bytes
 }
 
-/// A REZ payload: the 32-byte header, then vertices (12 B), triangles (16 B), materials (32 B).
+/// The same command on both ticks, so the resend cannot undo the first request.
+fn repeated_speed(tick: u64, speed: f32) -> Vec<u8> {
+    let mut bytes = actions_bytes(tick, speed);
+    let at = std::mem::offset_of!(Actions, previous_forward_speed);
+    bytes[at..at + 4].copy_from_slice(&speed.to_le_bytes());
+    bytes
+}
+
+#[test]
+fn both_speeds_reach_the_wire_and_both_voices_stay_silent() {
+    for speed in [1.0e-40_f32, 0.5] {
+        let bytes = repeated_speed(7, speed);
+        // Link reads these four little-endian words at the protocol's byte offsets.
+        let field = |at: usize| {
+            f32::from_le_bytes(bytes[at..at + 4].try_into().expect("a float")).to_bits()
+        };
+        assert_eq!(field(12), speed.to_bits(), "current speed");
+        assert_eq!(field(24), speed.to_bits(), "previous speed");
+        assert_eq!(field(20), 0, "current voice");
+        assert_eq!(field(32), 0, "previous voice");
+    }
+}
+
+/// A REZ payload: the 48-byte header, then vertices (12 B), triangles (16 B), materials (32 B).
 /// `claimed_vertex_count` lets the header lie about what follows.
 fn rez_bytes(
     creature_id: u32,
@@ -1371,6 +1451,9 @@ fn rez_bytes(
     bytes.extend_from_slice(&vertex_count.to_le_bytes());
     bytes.extend_from_slice(&u32::try_from(triangles.len()).expect("fits").to_le_bytes());
     bytes.extend_from_slice(&materials.to_le_bytes());
+    bytes.extend_from_slice(&1u32.to_le_bytes()); // a single segment
+    bytes.extend_from_slice(&[0; 12]); // no spacing, swing or torque
+    assert_eq!(bytes.len(), size_of::<Rez>());
     for vertex in vertices {
         for axis in vertex {
             bytes.extend_from_slice(&axis.to_le_bytes());
@@ -1390,8 +1473,47 @@ fn rez_bytes(
 }
 
 #[test]
-fn the_world_hangs_up_on_every_malformed_frame_and_keeps_talking_to_the_honest() {
+fn a_bye_with_a_payload_leaves_the_body_for_the_next_host() {
+    // A genuine farewell also ends the connection. Only a broken frame leaves an orphan.
     let world = World::stand_up(quick_config());
+    let wire = LinkDll::beside_executable().expect("wire");
+    let fingerprint = wire.world_fingerprint(&world_definition());
+    let (mut spectator, _) = wire
+        .connect(&world.address(), ROLE_SPECTATOR, fingerprint, 5_000)
+        .expect("spectator");
+    let mut host = RawCitizen::dial(&world, &wire, ROLE_CREATURE_HOST);
+    let vertices = [[0.0, 0.0, 0.0], [0.1, 0.0, 0.0], [0.0, 0.1, 0.0]];
+    host.frame(3, &rez_bytes(306, &vertices, &[[0, 1, 2, 0]], 1, None));
+    let relayed =
+        |m: &Message| matches!(m, Message::Rez { header, .. } if header.creature_id == 306);
+    await_message(&mut spectator, "the first host's REZ", relayed);
+    host.frame(master_control::link_dll::MSG_BYE, &[0]);
+    assert!(
+        host.was_hung_up_on(),
+        "the world kept talking after a malformed BYE"
+    );
+
+    // A new connection cannot have queued a row from before the hang-up.
+    let (mut successor, welcome) = wire
+        .connect(&world.address(), ROLE_CREATURE_HOST, fingerprint, 5_000)
+        .expect("successor");
+    let (_, states) = await_tick(&mut successor, welcome.current_tick + 1);
+    assert!(
+        states.iter().any(|row| row.creature_id == 306),
+        "the orphan must stay embodied"
+    );
+    rez(&mut successor, 306);
+    await_message(&mut spectator, "the successor's REZ", relayed);
+}
+
+#[test]
+fn the_world_hangs_up_on_every_malformed_frame_and_keeps_talking_to_the_honest() {
+    let scratch = Scratch::new("raw-intents");
+    let path = scratch.join("inputs.log");
+    let world = World::stand_up(Config {
+        input_log: Some(path.clone()),
+        ..quick_config()
+    });
     let wire = LinkDll::beside_executable().expect("wire");
     let (mut spectator, welcome) = wire
         .connect(
@@ -1415,7 +1537,7 @@ fn the_world_hangs_up_on_every_malformed_frame_and_keeps_talking_to_the_honest()
 
     let reserved_actions = {
         let mut bytes = actions_bytes(tick + 1, 1.0);
-        bytes[39] = 1;
+        *bytes.last_mut().expect("reserved word") = 1;
         bytes
     };
     let reserved_derez = {
@@ -1423,36 +1545,90 @@ fn the_world_hangs_up_on_every_malformed_frame_and_keeps_talking_to_the_honest()
         bytes[15] = 0xFF;
         bytes
     };
-    // Not a number is not malformed: a buggy brain's NaN reaches the validator, which zeroes
-    // it - the host keeps its wire, and the guest it claimed by steering stands still.
-    for (name, garbage) in [
-        ("a NaN", f32::NAN),
-        ("an infinity", f32::INFINITY),
-        ("a subnormal", 1.0e-40),
-    ] {
-        let mut buggy = RawCitizen::dial(&world, &wire, ROLE_CREATURE_HOST);
-        let (before, states) = await_tick(&mut spectator, tick + 1);
-        let stood = guest_row(&states).position;
-        for offset in 1..=4 {
-            buggy.frame(5, &actions_bytes(before + offset, garbage));
+    // An unflushed subnormal cannot move the guest by a whole float at the spawn pad.
+    // Instead compare the velocity bits on the very tick the log says it was applied.
+    let mut buggy = RawCitizen::dial(&world, &wire, ROLE_CREATURE_HOST);
+    let (start, states) = await_tick(&mut spectator, tick + 1);
+    let still = guest_row(&states).velocity.map(f32::to_bits);
+    tick = start;
+    // Leave at least nine rows queued on purpose. The second spectator measures
+    // the delay in world ticks and never consumes a row from the first one's queue.
+    let (mut clock, _) = wire
+        .connect(
+            &world.address(),
+            ROLE_SPECTATOR,
+            wire.world_fingerprint(&world_definition()),
+            5_000,
+        )
+        .expect("a second spectator");
+    await_tick(&mut clock, start + 9);
+    drop(clock);
+    for speed in [1.0e-40_f32, 0.5] {
+        let deadline = Instant::now() + PATIENCE;
+        let mut sent_after = None;
+        loop {
+            assert!(
+                Instant::now() < deadline,
+                "no fresh speed of {speed} reached the body"
+            );
+            match spectator.poll().expect("the wire stays healthy") {
+                Some(Message::TickState { header, states, .. }) => {
+                    tick = header.tick;
+                    if sent_after.is_none() {
+                        continue;
+                    }
+                    let fresh = format!(
+                        "applied {tick} {GUEST_CREATURE_ID} fresh {:08X} ",
+                        speed.to_bits()
+                    );
+                    let log =
+                        std::fs::read_to_string(&path).expect("input log flushed before the tick");
+                    if log.lines().any(|line| line.starts_with(&fresh)) {
+                        let guest = guest_row(&states);
+                        assert_eq!(guest.vocalisation, 0.0, "tick {tick}");
+                        if speed.is_subnormal() {
+                            assert_eq!(guest.velocity.map(f32::to_bits), still, "tick {tick}");
+                        } else {
+                            // The normal speed on this connection moves the level guest along -z.
+                            assert_eq!(guest.velocity[2], -speed, "tick {tick}");
+                        }
+                        break;
+                    }
+                }
+                Some(Message::Ping(ping)) => {
+                    let _ = spectator.send_pong(ping.nonce);
+                    spectator.flush().expect("flush PONG");
+                }
+                Some(_) => {}
+                None => {
+                    // Once the queue is empty, aim at both steps the stager can accept.
+                    // Retry only after another row, checking every row for a fresh intent.
+                    if sent_after != Some(tick) {
+                        buggy.frame(5, &repeated_speed(tick + 2, speed));
+                        sent_after = Some(tick);
+                    }
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            }
         }
-        let (later, states) = await_tick(&mut spectator, before + 6);
-        tick = later;
-        let now = guest_row(&states).position;
-        assert!(
-            (now[0] - stood[0]).abs() < 1e-6 && (now[2] - stood[2]).abs() < 1e-6,
-            "{name} moved the guest from {stood:?} to {now:?}"
-        );
-        assert!(
-            buggy.is_still_spoken_to(Duration::from_millis(500)),
-            "{name} is sanitised, not a hang-up"
-        );
-        drop(buggy);
-        let (later, _) = await_tick(&mut spectator, tick + 2);
-        tick = later;
     }
+    buggy.expect_pong(tick);
+    drop(buggy);
+    (tick, _) = await_tick(&mut spectator, tick + 2);
 
     let attacks: Vec<(&str, u8, u8, Vec<u8>)> = vec![
+        (
+            "ACTIONS with a NaN",
+            ROLE_CREATURE_HOST,
+            5,
+            actions_bytes(tick + 1, f32::NAN),
+        ),
+        (
+            "ACTIONS with an infinity",
+            ROLE_CREATURE_HOST,
+            5,
+            actions_bytes(tick + 1, f32::INFINITY),
+        ),
         (
             "ACTIONS with a nonzero reserved word",
             ROLE_CREATURE_HOST,
@@ -1463,7 +1639,7 @@ fn the_world_hangs_up_on_every_malformed_frame_and_keeps_talking_to_the_honest()
             "ACTIONS one byte short",
             ROLE_CREATURE_HOST,
             5,
-            actions_bytes(tick + 1, 1.0)[..39].to_vec(),
+            actions_bytes(tick + 1, 1.0)[..size_of::<Actions>() - 1].to_vec(),
         ),
         (
             "ACTIONS from a spectator",
@@ -1477,13 +1653,17 @@ fn the_world_hangs_up_on_every_malformed_frame_and_keeps_talking_to_the_honest()
             "a PROPRIOCEPTION letter, which only the world writes",
             ROLE_CREATURE_HOST,
             11,
-            vec![0u8; 32],
+            vec![0u8; size_of::<master_control::link_dll::Proprioception>()],
         ),
         (
             "a WELCOME, which only the world sends",
             ROLE_CREATURE_HOST,
             2,
-            vec![0u8; 24],
+            {
+                let mut bytes = vec![0u8; size_of::<master_control::link_dll::Welcome>()];
+                bytes[8..12].copy_from_slice(&welcome.nominal_dt_seconds.to_le_bytes());
+                bytes
+            },
         ),
         (
             "a REZ whose triangle points past its vertices",
@@ -1498,10 +1678,16 @@ fn the_world_hangs_up_on_every_malformed_frame_and_keeps_talking_to_the_honest()
             rez_bytes(301, &cube, &[[0, 1, 2, 1]], 1, None),
         ),
         (
-            "a REZ claiming more vertices than the cap, with no bytes behind the claim",
+            "a REZ with a complete row for every vertex, one over the cap",
             ROLE_CREATURE_HOST,
             3,
-            rez_bytes(302, &cube, &[], 0, Some(1_025)),
+            rez_bytes(
+                302,
+                &vec![[0.0; 3]; master_control::link_dll::REZ_MAX_VERTICES as usize + 1],
+                &[],
+                0,
+                None,
+            ),
         ),
         (
             "a REZ whose count and length disagree",
@@ -1521,12 +1707,6 @@ fn the_world_hangs_up_on_every_malformed_frame_and_keeps_talking_to_the_honest()
             7,
             reserved_derez,
         ),
-        (
-            "a BYE that carries a payload",
-            ROLE_CREATURE_HOST,
-            10,
-            vec![0u8; 1],
-        ),
     ];
 
     for (name, role, type_byte, payload) in attacks {
@@ -1545,9 +1725,20 @@ fn the_world_hangs_up_on_every_malformed_frame_and_keeps_talking_to_the_honest()
     // world, and not hung up on.
     let mut honest = RawCitizen::dial(&world, &wire, ROLE_CREATURE_HOST);
     honest.frame(5, &actions_bytes(tick + 2, 1.0));
+    honest.frame(3, &rez_bytes(305, &cube, &[[0, 1, 2, 0]], 1, None));
+    honest.expect_pong(tick);
+
+    // A queued tick can predate the final refusal. Only the original spectator seeing
+    // this new body arrive and then stand in the world proves it still hears the world.
+    await_message(
+        &mut spectator,
+        "the control host's REZ",
+        |message| matches!(message, Message::Rez { header, .. } if header.creature_id == 305),
+    );
+    let (_, states) = await_tick(&mut spectator, tick + 1);
     assert!(
-        honest.is_still_spoken_to(Duration::from_millis(500)),
-        "a well-formed frame from raw bytes is welcome"
+        states.iter().any(|row| row.creature_id == 305),
+        "the spectator missed the new body"
     );
 }
 
@@ -1810,6 +2001,43 @@ fn a_derez_and_a_rez_of_one_identity_in_one_breath_are_told_in_that_order() {
     }
 }
 
+#[test]
+fn clu_reports_the_last_tick_even_when_it_skips_an_empty_tail() {
+    let scratch = Scratch::new("empty-tail");
+    let path = scratch.join("empty.log");
+    let wire = LinkDll::beside_executable().expect("wire");
+    let mut fingerprint = [0u8; 32];
+    (wire.vtable().protocol_fingerprint)(fingerprint.as_mut_ptr());
+    let mut log = master_control::record::InputLog::create(
+        &path,
+        wire.protocol_version(),
+        &fingerprint,
+        wire.world_fingerprint(&world_definition()),
+        0,
+        0,
+        0,
+    )
+    .expect("record");
+    log.launch(&Config::default().launch());
+    log.claim(0, GUEST_CREATURE_ID);
+    log.derez(0, GUEST_CREATURE_ID);
+    log.end(u64::MAX);
+    drop(log);
+
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_master-control"))
+        .args(["clu", "--max-empty-ticks", "0"])
+        .arg(&path)
+        .output()
+        .expect("run Clu");
+    assert!(output.status.success(), "{output:?}");
+    let words = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        words.contains("replay reached tick 18446744073709551615, 0 hashes agreed"),
+        "{words}"
+    );
+    assert!(!words.contains("ticks re-simulated"), "{words}");
+}
+
 /// A bad log is refused, and says why - one corruption, one distinct reason. A replayer that
 /// only proves "a good recording replays" is a tool; one that names what is wrong with a bad
 /// one is a diagnostic.
@@ -1928,6 +2156,19 @@ fn clu_names_every_way_a_log_can_lie() {
             assert_eq!(other_build.as_deref(), Some("ffffffffffffffff"));
         }
         other => panic!("another build's honest log still agrees: {other:?}"),
+    }
+
+    // The bodies are unchanged. Removing every orb must still break the first hash.
+    let bare = honest.replacen("food 3DCCCCCD ", "food 00000000 ", 1);
+    assert_ne!(bare, honest);
+    match check(bare) {
+        Ok(master_control::clu::Verdict::Diverged { tick: 8, diff, .. }) => {
+            assert!(
+                diff.iter().any(|line| line.starts_with("food ")),
+                "{diff:?}"
+            );
+        }
+        other => panic!("a different food field must disagree: {other:?}"),
     }
 
     // A corrupted hash value: a divergence, found on the beat and named.

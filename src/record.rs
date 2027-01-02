@@ -18,7 +18,7 @@
 //! The Disk holds what the world *said*; this log holds what the world was *told* and what it
 //! did with it - every intent judged, with its verdict; every intent applied, with the tick it
 //! actually applied to and how it came to be (fresh, repeated, coasted); and a hash of every
-//! body, periodically, so a re-simulation can say not only *that* it diverged but *when*. Text,
+//! body and orb, periodically, so a re-simulation can say when it diverged. Text,
 //! one record per line, floats as their bit patterns in hex - because a decimal float is a
 //! rounding, and a rounding is information lost.
 //!
@@ -281,7 +281,7 @@ impl InputLog {
         let _ = writeln!(self.file, "claim {tick} {creature_id}");
     }
 
-    /// The periodic hash over every body, in roster order.
+    /// The periodic hash over the roster and every orb, eaten ones included.
     pub fn hash(&mut self, tick: u64, hash: u64) {
         let _ = writeln!(self.file, "hash {tick} {hash:016X}");
     }

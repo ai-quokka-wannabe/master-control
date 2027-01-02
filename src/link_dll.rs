@@ -20,7 +20,8 @@
 //! of `lnk_protocol.h` and `lnk_client.h` mirrored field for field, pinned by const asserts and
 //! by twin tests that parse the pinned submodule's own header text. The load-time guards are
 //! the contract's own: `lnkGetClientVTable` refuses any other ABI version, and `vtable_bytes`
-//! is checked against this mirror's size before a single call is made.
+//! and the returned ABI are checked before a single call is made. The library then has to name
+//! the same protocol version and fingerprint as the headers this server was built against.
 //!
 //! This is the first of the two modules allowed `unsafe` (the other is `stop.rs`, the operating
 //! system's stop signal): every foreign call to the wire and every union read lives here,
@@ -35,8 +36,8 @@ use std::path::PathBuf;
 // lnk_protocol.h, mirrored. The twin tests below hold every number to the header text itself.
 // ---------------------------------------------------------------------------------------------
 
-/// `LNK_PROTOCOL_VERSION` as this server was built. The handshake carries the fingerprint, not
-/// this number; the number exists for logs and refusals.
+/// `LNK_PROTOCOL_VERSION` as this server was built. HELLO carries both this version and the
+/// fingerprint. The server checks its own copy of Link before opening the door.
 pub const PROTOCOL_VERSION: u32 = 14;
 
 /// `LNK_DEFAULT_PORT`: where Master Control listens when nobody names another port.
@@ -547,6 +548,7 @@ impl MessageView {
 /// `LnkClientVTable`, field for field and in the header's exact order - the order is the ABI,
 /// and `vtable_bytes` is checked against this mirror's size before anything is called.
 #[repr(C)]
+#[derive(Clone, Copy)]
 pub struct LnkClientVTable {
     pub vtable_bytes: u32,
     pub abi_version: u32,
@@ -712,8 +714,7 @@ pub struct LinkDll {
 impl LinkDll {
     /// Loads `link.dll`/`liblink.so` from beside the running executable and acquires the
     /// vtable. Refuses loudly on a missing library, a missing export, a refused ABI version or
-    /// a vtable whose size disagrees with this mirror - each of which means a stale artefact,
-    /// and a stale wire must never look like a working one.
+    /// a table whose size, ABI or protocol disagrees with this build.
     pub fn beside_executable() -> Result<LinkDll, String> {
         let executable = std::env::current_exe()
             .map_err(|error| format!("where is this executable? {error}"))?;
@@ -740,16 +741,52 @@ impl LinkDll {
                 path.display()
             ));
         }
-        // SAFETY: a non-null return is the library's static table, alive for the process.
-        let vtable = unsafe { &*table };
-        if vtable.vtable_bytes as usize != size_of::<LnkClientVTable>() {
+        // SAFETY: every table starts with its size. Read only that word until we know the
+        // library returned enough bytes for our mirror.
+        let bytes = unsafe { (*table).vtable_bytes };
+        if bytes as usize != size_of::<LnkClientVTable>() {
             return Err(format!(
                 "the wire's vtable is {} bytes where this build expects {} - a stale artefact on one side",
-                vtable.vtable_bytes,
+                bytes,
                 size_of::<LnkClientVTable>()
             ));
         }
+        // SAFETY: the library returned its static table for this ABI, alive for the process.
+        let vtable = unsafe { &*table };
+        Self::from_table(vtable)
+    }
+
+    fn from_table(vtable: &'static LnkClientVTable) -> Result<LinkDll, String> {
+        if vtable.abi_version != CLIENT_ABI_VERSION {
+            return Err(format!(
+                "the wire reports client ABI {}, this build needs {CLIENT_ABI_VERSION}",
+                vtable.abi_version
+            ));
+        }
+        let version = (vtable.protocol_version)();
+        if version != PROTOCOL_VERSION {
+            return Err(format!(
+                "the wire speaks protocol {version}, this build needs {PROTOCOL_VERSION}"
+            ));
+        }
+        // The ABI can stay put across a change to the wire. Read the fingerprint from the
+        // same pinned file Link uses, so a stale library cannot speak on this build's behalf.
+        let pinned = include_str!("../external/link/include/lnk/protocol_fingerprint.txt");
+        let mut bytes = [0u8; 32];
+        (vtable.protocol_fingerprint)(bytes.as_mut_ptr());
+        let fingerprint: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+        if !Self::matches_pin(pinned, &fingerprint) {
+            return Err(
+                "the wire's protocol fingerprint differs from this build's - rebuild Link"
+                    .to_string(),
+            );
+        }
         Ok(LinkDll { vtable })
+    }
+
+    fn matches_pin(pinned: &str, fingerprint: &str) -> bool {
+        // Link reads the first entry. A second entry cannot authorise another library.
+        pinned.lines().find_map(|line| line.strip_prefix("sha256=")) == Some(fingerprint)
     }
 
     #[must_use]
@@ -1040,6 +1077,11 @@ impl Connection {
         states: &[CreatureState],
         foods: &[FoodState],
     ) -> LnkStatus {
+        if states.len() != header.creature_count as usize
+            || foods.len() != header.food_count as usize
+        {
+            return LNK_BAD_ARGUMENT;
+        }
         (self.vtable.send_tick_state)(
             self.client,
             header,
@@ -1238,6 +1280,141 @@ mod tests {
                 CLIENT_HEADER.contains(&format!("#define {name} {value}")),
                 "{name} drifted from lnk_client.h"
             );
+        }
+    }
+
+    #[test]
+    fn both_tick_counts_must_match_the_borrowed_rows() {
+        let wire = LinkDll::beside_executable().expect("wire");
+        let scratch = crate::scratch::Scratch::new("tick-counts.disk");
+        let mut disk = wire
+            .record_open(&scratch.0, 0, 0, crate::physics::TICK_SECONDS, 0.9, 0)
+            .expect("record");
+        let header = TickStateHeader {
+            tick: 1,
+            creature_count: 0,
+            food_count: 0,
+        };
+        let states = crate::script::set_dressing(1).rows;
+        let foods = [FoodState {
+            food_id: 1,
+            position: [0.0; 3],
+            radius: 0.25,
+            quantity: 1.0,
+        }];
+        assert_eq!(
+            disk.send_tick_state(&header, &states, &[]),
+            LNK_BAD_ARGUMENT
+        );
+        assert_eq!(disk.send_tick_state(&header, &[], &foods), LNK_BAD_ARGUMENT);
+        assert_eq!(disk.send_tick_state(&header, &[], &[]), LNK_OK);
+        let matching = TickStateHeader {
+            tick: 2,
+            creature_count: states.len() as u32,
+            food_count: 1,
+        };
+        assert_eq!(disk.send_tick_state(&matching, &states, &foods), LNK_OK);
+    }
+
+    #[test]
+    fn overstated_tick_counts_never_reach_the_wire() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        // Count calls without touching either row pointer, even on a broken build.
+        extern "C" fn count_only(
+            _: *mut LnkClient,
+            _: *const TickStateHeader,
+            _: *const CreatureState,
+            _: *const FoodState,
+        ) -> LnkStatus {
+            CALLS.fetch_add(1, Ordering::Relaxed);
+            LNK_OK
+        }
+        let wire = LinkDll::beside_executable().expect("wire");
+        let scratch = crate::scratch::Scratch::new("overstated-counts.disk");
+        let mut disk = wire
+            .record_open(&scratch.0, 0, 0, crate::physics::TICK_SECONDS, 0.9, 0)
+            .expect("record");
+        disk.vtable = Box::leak(Box::new(LnkClientVTable {
+            send_tick_state: count_only,
+            ..*wire.vtable()
+        }));
+        let header = TickStateHeader {
+            tick: 1,
+            creature_count: 1,
+            food_count: 1,
+        };
+        let row = [crate::script::set_dressing(1).rows[0]];
+        let orb = [FoodState {
+            food_id: 1,
+            position: [0.0; 3],
+            radius: 0.25,
+            quantity: 1.0,
+        }];
+        for overstated in [
+            TickStateHeader {
+                creature_count: 2,
+                ..header
+            },
+            TickStateHeader {
+                food_count: 2,
+                ..header
+            },
+        ] {
+            assert_eq!(
+                disk.send_tick_state(&overstated, &row, &orb),
+                LNK_BAD_ARGUMENT
+            );
+            assert_eq!(CALLS.load(Ordering::Relaxed), 0);
+        }
+        assert_eq!(disk.send_tick_state(&header, &row, &orb), LNK_OK);
+        assert_eq!(CALLS.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn only_the_first_fingerprint_can_match_as_in_link() {
+        let pinned = "sha256=first\nsha256=stale\n";
+        assert!(LinkDll::matches_pin(pinned, "first"));
+        assert!(!LinkDll::matches_pin(pinned, "stale"));
+    }
+
+    #[test]
+    fn a_stale_wire_is_refused_even_when_the_table_size_agrees() {
+        extern "C" fn another_version() -> u32 {
+            PROTOCOL_VERSION + 1
+        }
+        extern "C" fn no_fingerprint(_: *mut u8) {}
+
+        let wire = LinkDll::beside_executable().expect("wire");
+        let table = *wire.vtable();
+        for (stale, reason) in [
+            (
+                LnkClientVTable {
+                    abi_version: CLIENT_ABI_VERSION + 1,
+                    ..table
+                },
+                "ABI",
+            ),
+            (
+                LnkClientVTable {
+                    protocol_version: another_version,
+                    ..table
+                },
+                "protocol",
+            ),
+            (
+                LnkClientVTable {
+                    protocol_fingerprint: no_fingerprint,
+                    ..table
+                },
+                "fingerprint",
+            ),
+        ] {
+            // The real table lives for the process. Give each test double the same lifetime.
+            match LinkDll::from_table(Box::leak(Box::new(stale))) {
+                Err(refusal) => assert!(refusal.contains(reason), "{refusal}"),
+                Ok(_) => panic!("the loader returned a handle for the wrong {reason}"),
+            }
         }
     }
 

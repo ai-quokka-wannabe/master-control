@@ -14,7 +14,7 @@
 */
 
 //! `master-control [port] [--verbose] [--version] [--disk <path>] [--disk-roll <MiB>] [--log <path>] [--food-density <orbs per 100 m^2>] [--seed <u64>] [--reflection-attenuation <0..1>] [--ambient <°C>] [--floor-gradient <°C per cm>] [--floor-gradient-direction <degrees>] [--pillar-heat <K>] [--config <file>] [--leach-rate <per s>] [--solute-fade <per s>]` - the world server of the Grid;
-//! `master-control clu <log> [<disk>]` - Clu, the re-simulation and the hash check.
+//! `master-control clu [--max-empty-ticks <n>] <log> [<disk>]` - Clu, the re-simulation and the hash check.
 //!
 //! The command line keeps the flagship's ruled shape: where the world listens is the plain
 //! positional argument, defaulting to the port Tron guards; `--version` states this build and
@@ -44,21 +44,39 @@ use std::path::PathBuf;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// Keep the replay budget in the operator's hands. A log cannot raise its own limit.
+fn clu_arguments(arguments: &[String]) -> Result<(&str, Option<&std::path::Path>, u64), String> {
+    let (paths, limit) = if arguments
+        .first()
+        .is_some_and(|word| word == "--max-empty-ticks")
+    {
+        let limit = arguments
+            .get(1)
+            .and_then(|word| word.parse::<u64>().ok())
+            .ok_or("--max-empty-ticks needs a whole number of ticks, zero or more")?;
+        (&arguments[2..], limit)
+    } else {
+        (arguments, master_control::clu::DEFAULT_MAX_EMPTY_TICKS)
+    };
+    let usage = "master-control clu [--max-empty-ticks <n>] <log> [<disk>]";
+    match paths {
+        [log] => Ok((log, None, limit)),
+        [log, disk] => Ok((log, Some(std::path::Path::new(disk)), limit)),
+        [] => Err(format!("Clu needs a log: {usage}")),
+        _ => Err(format!("Clu takes a log and at most one Disk: {usage}")),
+    }
+}
+
 /// Clu's entry: re-simulate the input log, compare the hashes on the beat, and at the first
 /// divergence say where - in the state, with the Disk - or at least when.
 fn clu_main(arguments: Vec<String>) -> std::process::ExitCode {
-    let Some(log) = arguments.first() else {
-        eprintln!("[FATAL] Clu needs a log: master-control clu <log> [<disk>]");
-        return std::process::ExitCode::FAILURE;
+    let (log, disk, limit) = match clu_arguments(&arguments) {
+        Ok(settings) => settings,
+        Err(words) => {
+            eprintln!("[FATAL] {words}");
+            return std::process::ExitCode::FAILURE;
+        }
     };
-    if arguments.len() > 2 {
-        eprintln!(
-            "[FATAL] Clu takes a log and at most one Disk, not {} words: master-control clu <log> [<disk>]",
-            arguments.len()
-        );
-        return std::process::ExitCode::FAILURE;
-    }
-    let disk = arguments.get(1).map(std::path::PathBuf::from);
     let wire = match LinkDll::beside_executable() {
         Ok(wire) => wire,
         Err(refusal) => {
@@ -66,7 +84,7 @@ fn clu_main(arguments: Vec<String>) -> std::process::ExitCode {
             return std::process::ExitCode::FAILURE;
         }
     };
-    match master_control::clu::check(std::path::Path::new(log), disk.as_deref(), &wire) {
+    match master_control::clu::check_with_gap_limit(std::path::Path::new(log), disk, &wire, limit) {
         Ok(master_control::clu::Verdict::Agreed {
             ticks,
             hashes,
@@ -85,7 +103,7 @@ fn clu_main(arguments: Vec<String>) -> std::process::ExitCode {
                 );
             }
             println!(
-                "[INFO] Clu: {ticks} ticks re-simulated, {hashes} hashes agreed - the log replays to the world it describes."
+                "[INFO] Clu: replay reached tick {ticks}, {hashes} hashes agreed - the log replays to the world it describes."
             );
             std::process::ExitCode::SUCCESS
         }
@@ -553,6 +571,31 @@ mod tests {
 
     fn words(line: &str) -> Vec<String> {
         line.split_whitespace().map(str::to_string).collect()
+    }
+
+    #[test]
+    fn the_replay_limit_is_optional_and_belongs_to_clu() {
+        assert_eq!(
+            clu_arguments(&words("life.log")),
+            Ok((
+                "life.log",
+                None,
+                master_control::clu::DEFAULT_MAX_EMPTY_TICKS
+            ))
+        );
+        assert_eq!(
+            clu_arguments(&words("--max-empty-ticks 2048 life.log life.disk")),
+            Ok(("life.log", Some(std::path::Path::new("life.disk")), 2048))
+        );
+        for bad in [
+            "--max-empty-ticks",
+            "--max-empty-ticks -1 life.log",
+            "--max-empty-ticks 2",
+            "--max-empty-ticks 1 life.log life.disk extra",
+            "life.log life.disk extra",
+        ] {
+            assert!(clu_arguments(&words(bad)).is_err(), "{bad}");
+        }
     }
 
     #[test]

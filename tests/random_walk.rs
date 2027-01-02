@@ -24,7 +24,7 @@
 //! one is the step to read.
 
 use master_control::link_dll::{RezMaterial, RezTriangle, RezVertex};
-use master_control::physics::{FIRST_BODY, floor, state_hash};
+use master_control::physics::{FIRST_BODY, floor};
 use master_control::roster::{
     Admission, GUEST_CREATURE_ID, Model, Roster, SET_DRESSING_LAST_ID, Telling,
     WORLD_MAX_FORWARD_SPEED, WORLD_MAX_TURN_RATE, WORLD_MAX_VOCALISATION,
@@ -410,8 +410,11 @@ fn assert_invariants(roster: &Roster, seed: u64, step: u64) {
 
 /// One walk: hosts come and go, bodies rez and leave, every step is judged, every step hashed.
 fn walk(seed: u64, steps: u64) -> Vec<u64> {
+    walk_from(seed, steps, Roster::with_the_guest())
+}
+
+fn walk_from(seed: u64, steps: u64, mut roster: Roster) -> Vec<u64> {
     let mut rng = SplitMix64(seed);
-    let mut roster = Roster::with_the_guest();
     let mut next_id = 256u32;
     let mut hashes = Vec::with_capacity(steps as usize);
     for step in 1..=steps {
@@ -466,9 +469,23 @@ fn walk(seed: u64, steps: u64) -> Vec<u64> {
         let told = roster.step(step, |_| intent(&mut rng));
         assert_events(&told, seed, step);
         assert_invariants(&roster, seed, step);
-        hashes.push(state_hash(roster.named_bodies()));
+        hashes.push(roster.state_hash());
     }
     hashes
+}
+
+#[test]
+fn a_short_walk_replays_the_food_and_notices_one_bite() {
+    use master_control::food::{BITE, DEFAULT_DENSITY, FoodSettings, place};
+
+    let seed = 7;
+    let mut food = place(&FoodSettings::new(DEFAULT_DENSITY, seed)).expect("place the orbs");
+    let run = |orbs, steps| walk_from(seed, steps, Roster::with_the_guest().with_food(orbs, seed));
+    let first = run(food.clone(), 12);
+    assert_eq!(first, run(food.clone(), 12));
+    // The guest takes the same step. Only the quantity of one orb differs.
+    food[0].quantity -= BITE;
+    assert_ne!(first[0], run(food, 1)[0]);
 }
 
 #[test]

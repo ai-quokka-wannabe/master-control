@@ -40,9 +40,9 @@
 //! receptor. No direction, no distance, no label: a reading is never a concentration, and a
 //! Program that wants the food must move and compare.
 
-use crate::air::{Air, Cell};
-use crate::chain::Frame;
-use crate::food::{Orb, mouth};
+use crate::air::Air;
+use crate::field::Sense;
+use crate::food::{Head, Orb};
 use crate::ground::{GRID_FLOOR_CONFIG, GridFloorConfig};
 use crate::physics::{BODY_CIRCUMRADIUS_FOR_INERTIA, Body, SplitMix64, TICK_SECONDS};
 use crate::trig::{erfc, exp};
@@ -191,13 +191,20 @@ impl Field {
 
     /// One step of the air: every orb with food in it emits, in the orbs' order.
     pub fn step(&mut self, orbs: &[Orb]) {
-        let sources: Vec<(usize, Cell)> = orbs
-            .iter()
-            .zip(&self.orb_cells)
-            .filter(|(orb, _)| orb.present())
-            .map(|(orb, &cell)| (cell, orb.pattern.map(|w| EMISSION * f64::from(w))))
-            .collect();
-        self.air.step(&sources);
+        crate::field::emit(orbs, |index, orb| self.emit(index, orb));
+        self.diffuse();
+    }
+
+    /// The roster feeds the air and the floor together in one walk over the orbs.
+    pub(crate) fn emit(&mut self, index: usize, orb: &Orb) {
+        if let Some(&cell) = self.orb_cells.get(index) {
+            self.air
+                .emit(cell, orb.pattern.map(|w| EMISSION * f64::from(w)));
+        }
+    }
+
+    pub(crate) fn diffuse(&mut self) {
+        self.air.step(&[]);
     }
 
     /// The concentration each receptor type meets at a point, molecules per cubic metre.
@@ -254,9 +261,13 @@ fn body_width(body: &Body) -> f32 {
 /// body's width apart. Their difference is real and small, as on the worm.
 #[must_use]
 pub fn amphids(body: &Body) -> [[f32; 3]; AMPHIDS] {
-    let nose = mouth(body);
-    let right = Frame::of(body.yaw, body.pitch).right;
-    let half = 0.5 * body_width(body);
+    amphids_at(&Head::of(body))
+}
+
+fn amphids_at(head: &Head<'_>) -> [[f32; 3]; AMPHIDS] {
+    let nose = head.mouth;
+    let right = head.frame.right;
+    let half = 0.5 * body_width(head.body);
     let side = |sign: f32| {
         [
             nose[0] + sign * half * right[0],
@@ -344,18 +355,21 @@ pub fn bound_fraction(c: f64) -> f32 {
     fraction.clamp(0.0, 1.0)
 }
 
+/// Link v14 fixes this declaration for every body. The body's own hull and spacing
+/// put its amphids in place. The first sixteen noise slots have always been theirs.
+pub(crate) const SMELL: Sense<Field, AMPHIDS, RECEPTOR_TYPES> = Sense {
+    organs: amphids_at,
+    at: Field::at,
+    response: |c, draws| bound_fraction(counted(c, draws)),
+    first_slot: 0,
+};
+
 /// The seed of one reading's noise: the creature's own seed (its substream of the RNG of
 /// record), the tick, the amphid and the receptor type, mixed so every reading of every life
 /// draws its own and none moves another's.
 #[must_use]
 pub fn reading_seed(creature_seed: u64, tick: u64, amphid: usize, receptor: usize) -> u64 {
-    let slot = (amphid * RECEPTOR_TYPES + receptor) as u64 + 1;
-    SplitMix64(
-        creature_seed
-            ^ tick.wrapping_mul(0xD1B5_4A32_D192_ED03)
-            ^ slot.wrapping_mul(0xABC9_8388_FB8F_AC03),
-    )
-    .next_u64()
+    SMELL.reading_seed(creature_seed, tick, amphid, receptor)
 }
 
 /// What a creature's two amphids read at a tick: per amphid, left then right, the bound fraction
@@ -368,25 +382,14 @@ pub fn sense(
     creature_seed: u64,
     tick: u64,
 ) -> [[f32; RECEPTOR_TYPES]; AMPHIDS] {
-    let mut readings = [[0.0; RECEPTOR_TYPES]; AMPHIDS];
-    let Some(field) = field else {
-        return readings;
-    };
-    for (amphid, (point, row)) in amphids(body).iter().zip(readings.iter_mut()).enumerate() {
-        let field = field.at(*point);
-        for (receptor, (reading, c)) in row.iter_mut().zip(field).enumerate() {
-            let mut draws = SplitMix64(reading_seed(creature_seed, tick, amphid, receptor));
-            *reading = bound_fraction(counted(c, &mut draws));
-        }
-    }
-    readings
+    SMELL.sample(field, &Head::of(body), creature_seed, tick)
 }
 
 #[cfg(test)]
 #[allow(clippy::disallowed_methods)] // The platform's exp, ln and powf, for an independent quadrature.
 mod tests {
     use super::*;
-    use crate::food::ORB_RADIUS;
+    use crate::food::{ORB_RADIUS, mouth};
     use crate::physics::FIRST_BODY;
 
     const PI: f64 = std::f64::consts::PI;

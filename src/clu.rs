@@ -16,20 +16,18 @@
 //! Clu: the program that reads the record and finds out what really happened.
 //!
 //! The input log holds everything the world was told and did with it - every body rezzed
-//! with its bounds, every leave, every intent applied at its tick, and a hash of every body on
-//! the beat. Clu re-simulates the world from that log alone, with the same physics under the
-//! same build, and compares its hashes with the logged ones: agreement is the replay claim
-//! made good (TOPOLOGY.md § Determinism and replay, scoped); the first disagreement is where
-//! the world diverged. Given the Disk of the same run, Clu then says *where* in the state:
-//! the Disk's rows at that tick against the re-simulated bodies, floats as hex, because a hash
-//! says that two worlds diverged and only the diff says which bit.
+//! with its bounds, every leave, every intent applied at its tick, and a periodic hash of
+//! the bodies and food. Clu re-simulates the world from that log alone and reports the first
+//! checkpoint whose hash differs. Given the Disk of the same run, Clu compares the fields in
+//! that tick's rows, floats as hex. The rows list only the orbs still present. An orb's last
+//! bite, taste and odour pattern enter the hash but cannot be read from those rows.
 
 use crate::link_dll::{LinkDll, Message};
-use crate::physics::{BodyBounds, state_hash, world_definition};
+use crate::physics::{BodyBounds, world_definition};
 use crate::record::Launch;
 use crate::roster::{Admission, Model, Roster};
 use crate::stager::Intent;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 /// What Clu found.
@@ -39,6 +37,7 @@ pub enum Verdict {
     /// is whether the log carries the world's own end line - without it the world stopped some
     /// other way, and whatever followed the last line was never written.
     Agreed {
+        /// The last tick reached, including any empty tail skipped at the end of the log.
         ticks: u64,
         hashes: u32,
         ended: bool,
@@ -68,6 +67,7 @@ enum Record {
         tick: u64,
     },
     Rez {
+        tick: u64,
         creature_id: u32,
         bounds: BodyBounds,
         vertices: Vec<[f32; 3]>,
@@ -75,9 +75,11 @@ enum Record {
         segment_spacing: f32,
     },
     Derez {
+        tick: u64,
         creature_id: u32,
     },
     Claim {
+        tick: u64,
         creature_id: u32,
     },
     Applied {
@@ -320,6 +322,7 @@ fn parse_line(line: &str) -> Result<Option<Record>, String> {
             Ok(Some(Record::World(fingerprint)))
         }
         "rez" => Ok(Some(Record::Rez {
+            tick: number(1)?,
             creature_id: narrow(2)?,
             bounds: BodyBounds {
                 max_forward_speed: hex_f32(
@@ -345,6 +348,9 @@ fn parse_line(line: &str) -> Result<Option<Record>, String> {
             vertices: {
                 // Older logs end at the contact count: a body without a mesh, as they were.
                 let count = if words.len() > 7 { number(7)? } else { 0 };
+                if count > u64::from(crate::link_dll::REZ_MAX_VERTICES) {
+                    return Err("malformed rez: vertex count exceeds the wire's cap".to_string());
+                }
                 let mut vertices = Vec::new();
                 for index in 0..count {
                     let at = after_mesh(index, 8)?;
@@ -437,9 +443,11 @@ fn parse_line(line: &str) -> Result<Option<Record>, String> {
             })))
         }
         "derez" => Ok(Some(Record::Derez {
+            tick: number(1)?,
             creature_id: narrow(2)?,
         })),
         "claim" => Ok(Some(Record::Claim {
+            tick: number(1)?,
             creature_id: narrow(2)?,
         })),
         "applied" => Ok(Some(Record::Applied {
@@ -487,8 +495,39 @@ fn parse_line(line: &str) -> Result<Option<Record>, String> {
     }
 }
 
+/// The longest interval without residents that one record may ask Clu to step by
+/// default. The heartbeat normally writes a hash every 32 ticks, even on an empty Grid.
+pub const DEFAULT_MAX_EMPTY_TICKS: u64 = 1_024;
+
 /// The re-simulation. `disk`, when given, supplies the rows to diff against at a divergence.
 pub fn check(log_path: &Path, disk_path: Option<&Path>, wire: &LinkDll) -> Result<Verdict, String> {
+    check_with_gap_limit(log_path, disk_path, wire, DEFAULT_MAX_EMPTY_TICKS)
+}
+
+/// Replay a life whose empty stretches may run longer between checkpoints. The limit
+/// applies to each gap in turn, never to the length of the life or to an empty tail.
+pub fn check_with_gap_limit(
+    log_path: &Path,
+    disk_path: Option<&Path>,
+    wire: &LinkDll,
+    max_empty_ticks: u64,
+) -> Result<Verdict, String> {
+    Ok(replay(log_path, disk_path, wire, max_empty_ticks)?.verdict)
+}
+
+/// Retain the last world in tests so that the fields outside the hash can be checked.
+struct Replay {
+    verdict: Verdict,
+    #[cfg(test)]
+    roster: Roster,
+}
+
+fn replay(
+    log_path: &Path,
+    disk_path: Option<&Path>,
+    wire: &LinkDll,
+    max_empty_ticks: u64,
+) -> Result<Replay, String> {
     // The operator names the paths; as for a Disk, they never climb.
     for path in std::iter::once(log_path).chain(disk_path) {
         if path
@@ -517,8 +556,9 @@ pub fn check(log_path: &Path, disk_path: Option<&Path>, wire: &LinkDll) -> Resul
     let mut pending: BTreeMap<u32, Intent> = BTreeMap::new();
     let mut pending_tick: Option<u64> = None;
     let mut ticks_stepped: u64 = 0;
+    let mut last_roster_change = None;
+    let mut last_hash_tick = None;
     let mut hashes_agreed: u32 = 0;
-    let mut last_tick: u64 = 0;
     let mut ended = false;
     let mut other_build: Option<String> = None;
     // The header's launch settings, until the first record of the life: then the world opens
@@ -526,9 +566,15 @@ pub fn check(log_path: &Path, disk_path: Option<&Path>, wire: &LinkDll) -> Resul
     let mut header = Some(Header::default());
 
     let step = |roster: &mut Roster, tick: u64, intents: &BTreeMap<u32, Intent>| {
-        let _ = roster.step(tick, |creature_id| {
-            intents.get(&creature_id).copied().unwrap_or_default()
-        });
+        // Only a coast the world actually recorded is a coast. Filling a hole with zeroes
+        // made a missing intent invisible whenever its owner was silent.
+        if intents.len() != roster.len() {
+            return Err(format!(
+                "tick {tick}: missing applied intent for a resident"
+            ));
+        }
+        let _ = roster.step(tick, |creature_id| intents[&creature_id]);
+        Ok(())
     };
 
     for (line_number, line) in text.lines().enumerate() {
@@ -542,7 +588,7 @@ pub fn check(log_path: &Path, disk_path: Option<&Path>, wire: &LinkDll) -> Resul
         if let Some(tick) = pending_tick
             && !matches!(record, Record::Applied { tick: same, .. } if same == tick)
         {
-            step(&mut roster, tick, &pending);
+            step(&mut roster, tick, &pending)?;
             ticks_stepped += 1;
             pending.clear();
             pending_tick = None;
@@ -551,9 +597,12 @@ pub fn check(log_path: &Path, disk_path: Option<&Path>, wire: &LinkDll) -> Resul
         // The log is a life told forwards: a tick that goes backwards is a log that was
         // rearranged, and one that arrives after the end line is one that was appended to.
         let record_tick = match &record {
-            Record::Applied { tick, .. } | Record::Hash { tick, .. } | Record::End { tick } => {
-                Some(*tick)
-            }
+            Record::Rez { tick, .. }
+            | Record::Derez { tick, .. }
+            | Record::Claim { tick, .. }
+            | Record::Applied { tick, .. }
+            | Record::Hash { tick, .. }
+            | Record::End { tick } => Some(*tick),
             _ => None,
         };
         if ended {
@@ -577,14 +626,62 @@ pub fn check(log_path: &Path, disk_path: Option<&Path>, wire: &LinkDll) -> Resul
         {
             roster = open(&launch.finish().map_err(at)?).map_err(at)?;
         }
+        // Only a completed step advances the clock. A later roster change, hash or end
+        // cannot account for a missing group of intents while any resident was present.
         if let Some(tick) = record_tick {
-            if tick < last_tick {
-                return Err(format!(
-                    "line {}: tick {tick} after tick {last_tick} - the log is out of order",
-                    line_number + 1
-                ));
+            if tick < ticks_stepped {
+                return Err(at(format!(
+                    "tick {tick} after tick {ticks_stepped} - the log is out of order"
+                )));
             }
-            last_tick = tick;
+            if !matches!(record, Record::Applied { .. }) && tick > ticks_stepped {
+                if !roster.is_empty() {
+                    return Err(at(format!(
+                        "missing applied intents after tick {ticks_stepped} before the record at tick {tick}"
+                    )));
+                }
+                match record {
+                    // There is nobody left to read the fields, and no later step to take.
+                    Record::End { .. } => ticks_stepped = tick,
+                    // The roster is empty. Let the usual checks below name the absent
+                    // creature without first stepping the world to an impossible date.
+                    Record::Claim { .. } | Record::Derez { .. } => {}
+                    _ => {
+                        // A new resident still needs the air, heat and floor at its own
+                        // tick. Check the work before stepping even once.
+                        let gap = tick - ticks_stepped;
+                        if gap > max_empty_ticks {
+                            return Err(at(format!(
+                                "{gap} empty ticks before tick {tick} exceed the limit of {max_empty_ticks}. Check the date or use clu --max-empty-ticks {gap} for a genuine gap"
+                            )));
+                        }
+                        while ticks_stepped < tick {
+                            ticks_stepped += 1;
+                            step(&mut roster, ticks_stepped, &pending)?;
+                        }
+                    }
+                }
+            }
+            // The heartbeat writes the hash as it completes the step. The next poll
+            // can still change the roster under that same date.
+            match record {
+                Record::Rez { .. } | Record::Claim { .. } | Record::Derez { .. } => {
+                    last_roster_change = Some(tick);
+                }
+                Record::Hash { .. } if tick == 0 => {
+                    return Err(at("hash at tick zero, before the first step".to_string()));
+                }
+                Record::Hash { .. } if last_roster_change == Some(tick) => {
+                    return Err(at(format!("hash after a roster change at tick {tick}")));
+                }
+                Record::Hash { .. } => {
+                    if last_hash_tick == Some(tick) {
+                        return Err(at(format!("second hash at tick {tick}")));
+                    }
+                    last_hash_tick = Some(tick);
+                }
+                _ => {}
+            }
         }
 
         match record {
@@ -617,6 +714,7 @@ pub fn check(log_path: &Path, disk_path: Option<&Path>, wire: &LinkDll) -> Resul
             }
             Record::Rez {
                 creature_id,
+                tick: _,
                 bounds,
                 vertices,
                 segment_count,
@@ -644,7 +742,7 @@ pub fn check(log_path: &Path, disk_path: Option<&Path>, wire: &LinkDll) -> Resul
                     }
                 }
             }
-            Record::Derez { creature_id } => {
+            Record::Derez { creature_id, .. } => {
                 if let Err(refusal) = roster.derez(0, creature_id) {
                     return Err(format!(
                         "line {}: the log derezzes creature {creature_id}, which on re-simulation is {}",
@@ -657,7 +755,12 @@ pub fn check(log_path: &Path, disk_path: Option<&Path>, wire: &LinkDll) -> Resul
                     ));
                 }
             }
-            Record::Claim { creature_id } => {
+            Record::Claim { creature_id, .. } => {
+                if roster.resident(creature_id).is_none() {
+                    return Err(at(format!("the log claims absent creature {creature_id}")));
+                }
+                // An intervening disconnect need not appear in the log. Another claim
+                // of a resident can therefore leave the replay's owner unchanged.
                 roster.claim(creature_id, 0);
             }
             // The launch settings were taken above, before the life opened.
@@ -677,16 +780,25 @@ pub fn check(log_path: &Path, disk_path: Option<&Path>, wire: &LinkDll) -> Resul
                         line_number + 1
                     ));
                 }
+                if pending_tick.is_none() && ticks_stepped.checked_add(1) != Some(tick) {
+                    return Err(at(format!(
+                        "applied tick {tick} after tick {ticks_stepped} - the log is out of order"
+                    )));
+                }
                 pending_tick = Some(tick);
-                pending.insert(creature_id, intent);
+                if pending.insert(creature_id, intent).is_some() {
+                    return Err(at(format!(
+                        "the log applies an intent to creature {creature_id} twice at tick {tick}"
+                    )));
+                }
             }
             Record::Hash { tick, hash } => {
-                let resimulated = state_hash(roster.named_bodies());
+                let resimulated = roster.state_hash();
                 if resimulated != hash {
                     let diff = match disk_path {
                         Some(disk) => diff_against_disk(disk, tick, &roster, wire)?,
                         None => vec![
-                            "(no Disk given: re-run with the Disk to see which bit)".to_string(),
+                            "(no Disk given: re-run with the Disk to compare the rows at this checkpoint)".to_string(),
                         ],
                     };
                     let mut diff = diff;
@@ -699,11 +811,15 @@ pub fn check(log_path: &Path, disk_path: Option<&Path>, wire: &LinkDll) -> Resul
                             ),
                         );
                     }
-                    return Ok(Verdict::Diverged {
-                        tick,
-                        logged: hash,
-                        resimulated,
-                        diff,
+                    return Ok(Replay {
+                        verdict: Verdict::Diverged {
+                            tick,
+                            logged: hash,
+                            resimulated,
+                            diff,
+                        },
+                        #[cfg(test)]
+                        roster,
                     });
                 }
                 hashes_agreed += 1;
@@ -715,18 +831,22 @@ pub fn check(log_path: &Path, disk_path: Option<&Path>, wire: &LinkDll) -> Resul
         header.finish()?;
     }
     if let Some(tick) = pending_tick {
-        step(&mut roster, tick, &pending);
+        step(&mut roster, tick, &pending)?;
         ticks_stepped += 1;
     }
-    Ok(Verdict::Agreed {
-        ticks: ticks_stepped,
-        hashes: hashes_agreed,
-        ended,
-        other_build,
+    Ok(Replay {
+        verdict: Verdict::Agreed {
+            ticks: ticks_stepped,
+            hashes: hashes_agreed,
+            ended,
+            other_build,
+        },
+        #[cfg(test)]
+        roster,
     })
 }
 
-/// The Disk's rows at `tick` against the re-simulated bodies, every float as its bits.
+/// Compare the bodies and visible orbs at this checkpoint, every float as its bits.
 fn diff_against_disk(
     disk: &Path,
     tick: u64,
@@ -746,7 +866,49 @@ fn diff_against_disk(
     let mut lines = Vec::new();
     loop {
         match replay.poll() {
-            Ok(Some(Message::TickState { header, states, .. })) if header.tick == tick => {
+            Ok(Some(Message::TickState {
+                header,
+                states,
+                foods,
+            })) if header.tick == tick => {
+                // A Disk lists only present orbs. Compare by id, since an eaten orb closes
+                // the gap in the rows that follow it.
+                let mut recorded_ids = BTreeSet::new();
+                for row in &foods {
+                    let id = row.food_id;
+                    if !recorded_ids.insert(id) {
+                        lines.push(format!("food {id} repeated on the Disk"));
+                        continue;
+                    }
+                    let Some(orb) = roster
+                        .food()
+                        .iter()
+                        .find(|orb| orb.id == id && orb.present())
+                    else {
+                        lines.push(format!("food {id} present only on the Disk"));
+                        continue;
+                    };
+                    for (name, recorded, actual) in [
+                        ("x", row.position[0], orb.centre[0]),
+                        ("y", row.position[1], orb.centre[1]),
+                        ("z", row.position[2], orb.centre[2]),
+                        ("radius", row.radius, orb.radius),
+                        ("quantity", row.quantity, orb.quantity),
+                    ] {
+                        if recorded.to_bits() != actual.to_bits() {
+                            lines.push(format!(
+                                "food {id} {name}: recorded {:08X} re-simulated {:08X}",
+                                recorded.to_bits(),
+                                actual.to_bits()
+                            ));
+                        }
+                    }
+                }
+                for orb in roster.food().iter().filter(|orb| orb.present()) {
+                    if !recorded_ids.contains(&orb.id) {
+                        lines.push(format!("food {} present only on re-simulation", orb.id));
+                    }
+                }
                 for state in &states {
                     match roster.resident(state.creature_id) {
                         None => {
@@ -823,7 +985,9 @@ fn diff_against_disk(
                     }
                 }
                 if lines.is_empty() {
-                    lines.push(format!("the Disk's rows at tick {tick} agree bit for bit with the re-simulation: the divergence is in what the rows do not carry"));
+                    lines.push(format!(
+                        "no difference found in the rows compared at tick {tick}. The rows omit an orb's last bite, taste and odour pattern"
+                    ));
                 }
                 return Ok(lines);
             }
@@ -840,6 +1004,87 @@ fn diff_against_disk(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One real Disk and the same two orbs on replay. The caller can change either
+    /// telling independently, including a change invisible in the Disk's rows.
+    fn food_diff(
+        name: &str,
+        change_disk: impl FnOnce(&mut Vec<crate::link_dll::FoodState>),
+        change_replay: impl FnOnce(&mut [crate::food::Orb]),
+    ) -> Vec<String> {
+        use crate::link_dll::{LNK_OK, TickStateHeader};
+        let wire = LinkDll::beside_executable().expect("wire");
+        let scratch = crate::scratch::Scratch::new(name);
+        let mut orbs = crate::food::place(&crate::food::FoodSettings::new(0.014, 0)).expect("food");
+        assert_eq!(orbs.len(), 2);
+        orbs[1].quantity = 0.75;
+        let mut world = Roster::with_the_guest().with_food(orbs, 0);
+        let mut told = world.step(1, |_| Intent::default());
+        change_disk(&mut told.foods);
+        let mut disk = wire
+            .record_open(
+                &scratch.0,
+                wire.world_fingerprint(&world_definition()),
+                0,
+                crate::physics::TICK_SECONDS,
+                crate::DEFAULT_REFLECTION_ATTENUATION,
+                0,
+            )
+            .expect("Disk");
+        let header = TickStateHeader {
+            tick: 1,
+            creature_count: told.rows.len().try_into().expect("guest"),
+            food_count: told.foods.len().try_into().expect("food count"),
+        };
+        assert_eq!(
+            disk.send_tick_state(&header, &told.rows, &told.foods),
+            LNK_OK
+        );
+        drop(disk);
+
+        let mut replay = world.food().to_vec();
+        change_replay(&mut replay);
+        let world = world.with_food(replay, 0);
+        diff_against_disk(&scratch.0, 1, &world, &wire).expect("compare the rows")
+    }
+
+    #[test]
+    fn a_repeated_food_row_does_not_count_as_agreement() {
+        let diff = food_diff("clu-repeated.disk", |rows| rows.push(rows[1]), |_| {});
+        assert_eq!(diff, ["food 1 repeated on the Disk"]);
+    }
+
+    #[test]
+    fn after_an_orb_goes_the_next_quantity_is_compared_by_id() {
+        let diff = food_diff(
+            "clu-one-bit.disk",
+            |_| {},
+            |orbs| {
+                orbs[0].quantity = 0.0;
+                orbs[0].gone_tick = Some(1);
+                orbs[1].quantity = f32::from_bits(orbs[1].quantity.to_bits() ^ 1);
+            },
+        );
+        assert_eq!(
+            diff,
+            [
+                "food 0 present only on the Disk",
+                "food 1 quantity: recorded 3F400000 re-simulated 3F400001",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_difference_in_taste_is_outside_the_disks_rows() {
+        let diff = food_diff(
+            "clu-taste.disk",
+            |_| {},
+            |orbs| {
+                orbs[0].taste[0] = f32::from_bits(orbs[0].taste[0].to_bits() ^ 1);
+            },
+        );
+        assert!(diff[0].contains("taste"), "{diff:?}");
+    }
 
     #[test]
     fn a_climbing_path_is_refused_before_anything_is_read() {
@@ -862,6 +1107,7 @@ mod tests {
         ));
         match parse_line("rez 5 7 3F800000 3FC90FDB 3F800000 4") {
             Ok(Some(Record::Rez {
+                tick: 5,
                 creature_id: 7,
                 bounds,
                 vertices,
@@ -909,7 +1155,10 @@ mod tests {
         );
         assert!(matches!(
             parse_line("claim 9 100"),
-            Ok(Some(Record::Claim { creature_id: 100 }))
+            Ok(Some(Record::Claim {
+                tick: 9,
+                creature_id: 100
+            }))
         ));
         assert!(matches!(
             parse_line("end 4242"),
@@ -931,7 +1180,10 @@ mod tests {
         );
         assert!(matches!(
             parse_line("derez 9 7"),
-            Ok(Some(Record::Derez { creature_id: 7 }))
+            Ok(Some(Record::Derez {
+                tick: 9,
+                creature_id: 7
+            }))
         ));
         match parse_line("applied 12 7 fresh 3F800000 00000000 00000000") {
             Ok(Some(Record::Applied {
@@ -953,6 +1205,232 @@ mod tests {
         assert!(parse_line("derez 9 4294967396").is_err());
         assert!(parse_line("rez 5 7 3F800000 3FC90FDB 3F800000 4 18446744073709551615").is_err());
         assert!(parse_line("applied x 7 fresh 0 0 0").is_err());
+    }
+
+    #[test]
+    fn a_replayed_model_respects_the_wire_vertex_cap() {
+        let count = crate::link_dll::REZ_MAX_VERTICES + 1;
+        let vertices = " 00000000 00000000 00000000".repeat(count as usize);
+        let line = format!("rez 0 7 3F800000 3FC90FDB 3F800000 4 {count}{vertices}");
+        assert!(parse_line(&line).is_err());
+    }
+
+    #[test]
+    fn a_dated_record_cannot_replace_an_occupied_tick() {
+        let wire = LinkDll::beside_executable().expect("wire");
+        let scratch = crate::scratch::Scratch::new("clu-skipped.log");
+        for life in [
+            "end 1",
+            "claim 1 100\napplied 2 100 coasted 0 0 0\nend 2",
+            "hash 1 0",
+            "derez 1 100",
+            "rez 1 7 3F800000 3FC90FDB 3F800000 4",
+        ] {
+            std::fs::write(&scratch.0, format!("{DEFAULT_LAUNCH}{life}\n")).expect("write");
+            let refusal = check(&scratch.0, None, &wire).expect_err(life);
+            assert!(
+                refusal.contains("line 6") && refusal.contains("missing"),
+                "{refusal}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_clock_runs_even_when_the_last_resident_leaves() {
+        let wire = LinkDll::beside_executable().expect("wire");
+        let scratch = crate::scratch::Scratch::new("clu-empty.log");
+        for (tail, expected) in [
+            ("end 5", 5),
+            (
+                "rez 5 7 3F800000 3FC90FDB 3F800000 4\napplied 6 7 coasted 0 0 0\nend 6",
+                6,
+            ),
+        ] {
+            let text = format!("{DEFAULT_LAUNCH}claim 0 100\nderez 0 100\n{tail}\n");
+            std::fs::write(&scratch.0, text).expect("write");
+            let result = check(&scratch.0, None, &wire).expect("a real gap with no residents");
+            assert!(
+                matches!(result, Verdict::Agreed { ticks, ended: true, .. } if ticks == expected),
+                "{result:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_arrival_after_five_empty_ticks_finds_five_ticks_of_solutes() {
+        let wire = LinkDll::beside_executable().expect("wire");
+        let scratch = crate::scratch::Scratch::new("clu-empty-floor.log");
+        let text = format!(
+            "{DEFAULT_LAUNCH}claim 0 100\nderez 0 100\nrez 5 7 3F800000 3FC90FDB 3F800000 4\nend 5\n"
+        );
+        std::fs::write(&scratch.0, text).expect("write");
+        let replayed = replay(&scratch.0, None, &wire, 5).expect("five empty ticks");
+        assert!(replayed.roster.resident(7).is_some());
+
+        // The hash cannot tell a floor still at tick zero from one that has been
+        // leaching for five ticks. Step an empty world by hand and compare the fields.
+        let mut world = crate::heartbeat::Config::default()
+            .launch()
+            .roster()
+            .expect("world");
+        assert!(world.claim(100, 0));
+        world.derez(0, 100).expect("the guest leaves");
+        let digest = |roster: &Roster| roster.solutes().expect("solutes").digest();
+        let initial = digest(&world);
+        for tick in 1..=5 {
+            world.step(tick, |_| unreachable!("the world is empty"));
+        }
+        let expected = digest(&world);
+        assert_ne!(expected, initial);
+        assert_eq!(digest(&replayed.roster), expected);
+    }
+
+    #[test]
+    fn a_single_date_cannot_demand_an_unbounded_empty_replay() {
+        let wire = LinkDll::beside_executable().expect("wire");
+        let scratch = crate::scratch::Scratch::new("clu-gap.log");
+        let write = |tail: &str| {
+            let text = format!("{DEFAULT_LAUNCH}claim 0 100\nderez 0 100\n{tail}\n");
+            std::fs::write(&scratch.0, text).expect("write");
+        };
+        write("rez 5 7 3F800000 3FC90FDB 3F800000 4\nend 5");
+        let refusal = check_with_gap_limit(&scratch.0, None, &wire, 4).expect_err("over budget");
+        assert!(
+            refusal.contains("line 8")
+                && refusal.contains("--max-empty-ticks")
+                && refusal.contains('5'),
+            "{refusal}"
+        );
+        assert!(matches!(
+            check_with_gap_limit(&scratch.0, None, &wire, 5),
+            Ok(Verdict::Agreed { ticks: 5, .. })
+        ));
+        for (tail, reason) in [
+            ("claim 18446744073709551615 999", "absent creature 999"),
+            ("derez 18446744073709551615 999", "not embodied"),
+            ("hash 18446744073709551615 0", "--max-empty-ticks"),
+            (
+                "rez 18446744073709551615 7 3F800000 3FC90FDB 3F800000 4",
+                "--max-empty-ticks",
+            ),
+        ] {
+            write(tail);
+            let refusal = check(&scratch.0, None, &wire).expect_err(tail);
+            assert!(
+                refusal.contains("line 8") && refusal.contains(reason),
+                "{refusal}"
+            );
+        }
+        write("end 18446744073709551615");
+        assert!(matches!(
+            check_with_gap_limit(&scratch.0, None, &wire, 0),
+            Ok(Verdict::Agreed {
+                ticks: u64::MAX,
+                ended: true,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn the_first_step_must_precede_the_first_hash() {
+        let wire = LinkDll::beside_executable().expect("wire");
+        let scratch = crate::scratch::Scratch::new("clu-opening.log");
+        let replay = |records: &str| {
+            let text = format!("{DEFAULT_LAUNCH}{records}end 0\n");
+            std::fs::write(&scratch.0, text).expect("write");
+            check(&scratch.0, None, &wire)
+        };
+        assert!(matches!(
+            replay("claim 0 100\n"),
+            Ok(Verdict::Agreed { hashes: 0, .. })
+        ));
+        let error = replay("hash 0 0\n").expect_err("no hash before the first step");
+        assert!(
+            error.contains("line 6") && error.contains("hash at tick zero"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_hash_precedes_roster_changes_at_the_same_tick() {
+        let wire = LinkDll::beside_executable().expect("wire");
+        let scratch = crate::scratch::Scratch::new("clu-claim-hash.log");
+        let write = |tail: &str| {
+            let text = format!("{DEFAULT_LAUNCH}applied 1 100 coasted 0 0 0\n{tail}\nend 1\n");
+            std::fs::write(&scratch.0, text).expect("write");
+            check(&scratch.0, None, &wire)
+        };
+        // Ask this build for the hash of the step, then move only the claim.
+        let Ok(Verdict::Diverged { resimulated, .. }) = write("hash 1 0") else {
+            panic!("expected the hash of the first step");
+        };
+        let hash = format!("hash 1 {resimulated:016X}");
+        assert!(matches!(
+            write(&format!("{hash}\nclaim 1 100")),
+            Ok(Verdict::Agreed { hashes: 1, .. })
+        ));
+        let repeated = write(&format!("{hash}\n{hash}")).expect_err("duplicate hash");
+        assert!(
+            repeated.contains("line 8") && repeated.contains("second hash at tick 1"),
+            "{repeated}"
+        );
+        let refusal = write(&format!("claim 1 100\n{hash}")).expect_err("late hash");
+        assert!(
+            refusal.contains("line 8") && refusal.contains("roster change"),
+            "{refusal}"
+        );
+    }
+
+    #[test]
+    fn a_claim_requires_a_resident_but_may_follow_a_disconnect() {
+        let wire = LinkDll::beside_executable().expect("wire");
+        let scratch = crate::scratch::Scratch::new("clu-claim.log");
+        std::fs::write(&scratch.0, format!("{DEFAULT_LAUNCH}claim 0 999\n")).expect("write");
+        let refusal = check(&scratch.0, None, &wire).expect_err("absent resident");
+        assert!(
+            refusal.contains("line 6") && refusal.contains("999"),
+            "{refusal}"
+        );
+        std::fs::write(
+            &scratch.0,
+            format!("{DEFAULT_LAUNCH}claim 0 100\nclaim 0 100\nend 0\n"),
+        )
+        .expect("write");
+        assert!(matches!(
+            check(&scratch.0, None, &wire),
+            Ok(Verdict::Agreed { ended: true, .. })
+        ));
+    }
+
+    #[test]
+    fn one_step_needs_exactly_one_intent_per_resident_and_an_ordered_roster() {
+        let wire = LinkDll::beside_executable().expect("wire");
+        let scratch = crate::scratch::Scratch::new("clu-order.log");
+        let applied = "applied 1 100 coasted 00000000 00000000 00000000";
+        for (life, reason) in [
+            (format!("{applied}\n{applied}\nend 1"), "twice"),
+            (
+                format!("rez 0 7 3F800000 3FC90FDB 3F800000 4\n{applied}\nend 1"),
+                "missing",
+            ),
+            (format!("{applied}\nclaim 0 100\nend 1"), "out of order"),
+            (
+                format!("{applied}\nclaim 1 100\n{applied}\nend 1"),
+                "out of order",
+            ),
+        ] {
+            std::fs::write(&scratch.0, format!("{DEFAULT_LAUNCH}{life}\n")).expect("write");
+            let refusal = check(&scratch.0, None, &wire).expect_err(reason);
+            assert!(refusal.contains(reason), "{refusal}");
+        }
+        for bad in [
+            "claim x 100",
+            "derez x 100",
+            "rez x 7 3F800000 3FC90FDB 3F800000 4",
+        ] {
+            assert!(parse_line(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]
@@ -1204,7 +1682,7 @@ solutes 3FF0000000000000 3F40624DD2F1A9FC
         }
         std::fs::write(
             &scratch.0,
-            format!("{DEFAULT_LAUNCH}claim 1 100\nseed 0000000000000000\n"),
+            format!("{DEFAULT_LAUNCH}claim 0 100\nseed 0000000000000000\n"),
         )
         .expect("write");
         let refusal = check(&scratch.0, None, &wire).expect_err("late");

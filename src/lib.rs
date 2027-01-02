@@ -60,6 +60,7 @@ pub mod build_info {
 pub mod air;
 pub mod chain;
 pub mod clu;
+mod field;
 pub mod food;
 pub mod ground;
 pub mod heartbeat;

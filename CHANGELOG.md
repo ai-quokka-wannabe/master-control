@@ -9,6 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **The mouth and the amphids share one settled head.** The field sampler places each organ
+  from the body that the host sees in this tick's row. Smell is its first user. The two
+  amphids keep their order and each receptor keeps its own noise stream. Link stays at v14.
+
+- **One walk over the orbs feeds both fields.** The air and the floor each used to make a
+  list of sources every tick. Each present orb now gives its odour and solutes straight to
+  the two solvers in placement order. An orb emptied this tick still gives both until the
+  next tick. The two field digests and each reading in the letter are held to their old bits
+  across a last bite.
+
+- **The periodic hash includes the food.** Two lives with the same bodies could agree even if
+  the mouths had eaten different amounts. Every orb now counts, including the last bite's tick
+  for a gone orb. On disagreement Clu compares the Disk's food rows as well as its bodies.
+  The chain golden is re-recorded. Check an older input log with the build that wrote it.
+
 - **A master seed worth the name, and every launch setting in the input log's header.** `--seed <u64>` (and the
   `seed` config key) sets the run's master seed, 0 by default so a default world is unchanged; every seeded draw
   comes from it - the food's placement and taste, the smell's counting noise. The header now carries every launch
@@ -442,9 +457,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   subnormal, negative-zero and largest-finite intents; replayed ticks, tick 0, `u64::MAX`; a
   body past its extent, a subnormal one, a thousand copies of one point (a point proxy, no
   panic), a body at every cap stepped without stalling; and a citizen that speaks raw bytes at
-  the world's door - NaN and infinite intents sanitised with the host kept and the guest
-  standing still, and fourteen malformed frames each hung up on while the honest spectator
-  never noticed. Breakage rounds on the flush and the extent check, each caught.
+  the world's door. Since protocol 13 the wire refuses non-finite intents. The loopback
+  suite checks sixteen refused frames, including a NaN and an infinity, and the velocity
+  bits on the tick a finite subnormal reached the validator. The honest spectator keeps
+  hearing ticks. Breakage rounds on the flush and the extent check, each caught.
 - **The point proxy's foot slips too.** A bodiless creature's one floor contact reported no
   slip, so a bodiless walker never scratched; it now carries the walk in the body's frame like
   any foot, and the first live walker's footsteps reached the spectator (63 scratches in 64
@@ -621,6 +637,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the API and verified byte-identical to the flagship's.
 
 ### Fixed
+
+- **A full turn of pitch leaves the servo as strong as it was.** Averaging two angles put
+  level neighbours at zero and a full turn upside down. The solver now averages their two
+  vertical projections. After several neighbours push the same body, the roster settles it
+  against the floor once all the pairs have moved. The chain golden is re-recorded.
+
+- **The loopback citizen speaks today's wire.** Short ACTIONS and REZ payloads masked the
+  actual fields under test. The citizen reads the whole WELCOME, sends both sets of joint
+  targets and the chain declaration, and waits for its own PONG. A few old bytes still in the
+  socket could once pass for a reply. Since protocol 13 the wire refuses a NaN or infinity,
+  while a finite subnormal reaches the world's validator.
+
+- **A tilted head sounds from the contact it felt.** The letter gives the point in the
+  head's frame. Restoring only the yaw put the scratch above or below the point drawn.
+  The return to world coordinates now restores the pitch as well.
+
+- **Clu reads the tick on every roster change.** A misplaced claim could alter a replay,
+  a second intent for one resident could overwrite the first, and a missing one was silently
+  replaced with a coast. Clu now checks the order, asks for one applied intent per resident
+  and holds a recorded body's vertex count to the limit the wire allows.
+  A hash must precede roster changes at its tick. A mistyped date after the last resident
+  left could keep Clu stepping the fields for years. Clu counts an empty tail directly and
+  limits other empty gaps to 1,024 ticks apiece unless the operator sets `--max-empty-ticks`.
+
+- **A replacement body keeps its own limits and posture.** A subnormal actuator bound could
+  put a subnormal back into a clamped intent. All five bounds are checked before a body changes.
+  A single body starts level even where the previous host left a chain with its head tipped up.
+  Passive chains settle and step under gravity too, so no trailing foot is left inside a terrace.
+
+- **A citizen has one allowance per tick.** The heartbeat polls more than once between ticks.
+  Each poll used to grant another 64 messages. The allowance now lasts until the world steps,
+  including the search for a farewell after a failed send. An empty poll costs nothing.
+
+- **The server checks the Link it loaded.** A stale library could return a table of the right size
+  and still speak a different protocol. Master Control checks the returned ABI before calling the
+  table, then the version and fingerprint against the Link this build used. A mismatch stops the
+  world before it opens a recording or accepts a client. A tick leaving the server also has
+  to declare exactly as many creature and food rows as the caller supplied.
 
 - **Smell a body can climb (#76).** Each receptor type is now a population of 21 affinities, log-uniform over five
   decades centred on the old K - the 100,000-fold range over which the real worm follows a point source of diacetyl,

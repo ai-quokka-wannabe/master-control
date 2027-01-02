@@ -32,7 +32,7 @@ use crate::link_dll::{
     Actions, Connection, Derez, Hello, LNK_OK, LinkDll, Listener, Message, PROTOCOL_VERSION,
     ROLE_CREATURE_HOST, ROLE_SPECTATOR, Refused, TickStateHeader, Welcome,
 };
-use crate::physics::{BodyBounds, FIRST_BODY, TICK_SECONDS, state_hash, world_definition};
+use crate::physics::{BodyBounds, FIRST_BODY, TICK_SECONDS, world_definition};
 use crate::record::InputLog;
 use crate::roster::{Admission, DerezRefusal, Model, Roster};
 use crate::script::{blinker_derezzes_at, set_dressing};
@@ -134,6 +134,8 @@ struct Citizen {
     role: u8,
     last_heard: Instant,
     last_pinged: Instant,
+    /// What this citizen may still say before the next tick, across all polls.
+    remaining: u32,
 }
 
 /// The world server: one listener, the citizens, the scripted world, the stager, the counters.
@@ -396,6 +398,7 @@ impl Heartbeat {
                     role: hello.role,
                     last_heard: now,
                     last_pinged: now,
+                    remaining: self.config.quota_per_tick,
                 });
             }
         }
@@ -407,7 +410,6 @@ impl Heartbeat {
     fn listen_to_citizens(&mut self) {
         let next_tick = self.tick + 1;
         let verbose = self.config.verbose;
-        let quota = self.config.quota_per_tick;
         let tick = self.tick;
         let stager = &mut self.stager;
         let roster = &mut self.roster;
@@ -416,10 +418,11 @@ impl Heartbeat {
         let mut changes: Vec<Change> = Vec::new();
 
         self.citizens.retain_mut(|citizen| {
-            for _ in 0..quota {
+            while citizen.remaining > 0 {
                 match citizen.connection.poll() {
                     Ok(None) => return true,
                     Ok(Some(message)) => {
+                        citizen.remaining -= 1;
                         citizen.last_heard = Instant::now();
                         match message {
                             // The role guard is belt on top of the wire's braces: a spectator's
@@ -717,7 +720,7 @@ impl Heartbeat {
         if let Some(log) = input_log.as_mut() {
             if self.config.hash_every > 0 && tick.is_multiple_of(u64::from(self.config.hash_every))
             {
-                log.hash(tick, state_hash(self.roster.named_bodies()));
+                log.hash(tick, self.roster.state_hash());
             }
             log.flush();
         }
@@ -764,6 +767,7 @@ impl Heartbeat {
         let roster = &mut self.roster;
         let mut late_leaves: Vec<u32> = Vec::new();
         self.citizens.retain_mut(|citizen| {
+            citizen.remaining = self.config.quota_per_tick;
             let mut alive = citizen.connection.send_tick_state(&header, &rows, &foods) == LNK_OK;
             if alive && let Some(derez) = &derez {
                 alive = citizen.connection.send_derez(derez) == LNK_OK;
@@ -813,16 +817,23 @@ impl Heartbeat {
 
 /// A citizen whose socket failed while being written to is either gone (a crash: its creatures
 /// stay embodied, ownerless) or had already said BYE and hung up before this end read it (a
-/// leave: its creatures leave with it). The socket still holds the answer - a BYE waiting to be
-/// read - so the farewell is looked for before the verdict. Returns the ids that leave.
+/// leave: its creatures leave with it). Only a BYE within the remaining allowance counts.
+/// If it is further back in the queue, the failed send counts as a crash. Returns the ids
+/// that leave.
 fn part_with(citizen: &mut Citizen, roster: &mut Roster, what_failed: &str) -> Vec<u32> {
-    let said_bye = loop {
+    // Looking for a farewell spends the same allowance as the ordinary drain. The world
+    // still owes the other citizens their tick if this one keeps talking after a failed send.
+    let mut said_bye = false;
+    for _ in 0..citizen.remaining {
         match citizen.connection.poll() {
-            Ok(Some(Message::Bye)) => break true,
+            Ok(Some(Message::Bye)) => {
+                said_bye = true;
+                break;
+            }
             Ok(Some(_)) => {}
-            Ok(None) | Err(_) => break false,
+            Ok(None) | Err(_) => break,
         }
-    };
+    }
     if said_bye {
         let leaving = roster.leave(citizen.client_id);
         log_info(&format!(
@@ -1089,8 +1100,138 @@ fn log_warn(message: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::Disk;
+    use super::*;
     use crate::scratch::Scratch;
+
+    // A replay gives the drain a complete queue, independent of socket timing. It also
+    // refuses every send, so a relay through it takes the real failed-send path.
+    fn queued_host(wire: &LinkDll, path: &std::path::Path, ping: bool, remaining: u32) -> Citizen {
+        let mut disk = wire
+            .record_open(path, 0, 0, TICK_SECONDS, 0.9, 0)
+            .expect("record");
+        if ping {
+            // Identify the recording by the same process number as its scratch file.
+            assert_eq!(disk.send_ping(u64::from(std::process::id())), LNK_OK);
+        }
+        drop(disk); // BYE follows the optional PING
+        let (connection, _) = wire.replay_open(path, 0).expect("replay");
+        let now = Instant::now();
+        Citizen {
+            connection,
+            client_id: 1,
+            role: ROLE_CREATURE_HOST,
+            last_heard: now,
+            last_pinged: now,
+            remaining,
+        }
+    }
+
+    #[test]
+    fn an_empty_poll_leaves_room_for_bye_in_the_same_tick() {
+        let wire = LinkDll::beside_executable().expect("wire");
+        let tape = Scratch::new("waiting-bye.disk");
+        let empty = Scratch::new("empty-poll.disk");
+        let mut world = Heartbeat::new(
+            &wire,
+            0,
+            Config {
+                quota_per_tick: 1,
+                ..Config::default()
+            },
+        )
+        .expect("world");
+        let guest = crate::roster::GUEST_CREATURE_ID;
+        assert!(world.roster.claim(guest, 1));
+        let mut host = queued_host(&wire, &tape.0, false, 1);
+        // Recording handles always return Ok(None). Keep the same citizen and allowance
+        // when the next poll can finally read the farewell.
+        let idle = wire
+            .record_open(&empty.0, 0, 0, TICK_SECONDS, 0.9, 0)
+            .expect("record");
+        let farewell = std::mem::replace(&mut host.connection, idle);
+        world.citizens.push(host);
+        world.listen_to_citizens();
+        assert_eq!(world.roster.owner_of(guest), Some(Some(1)));
+        world.citizens[0].connection = farewell;
+        world.listen_to_citizens();
+        assert_eq!(world.tick, 0);
+        assert!(world.citizens.is_empty());
+        assert_eq!(world.roster.owner_of(guest), None);
+    }
+
+    #[test]
+    fn two_drains_without_a_step_share_one_allowance() {
+        let wire = LinkDll::beside_executable().expect("wire");
+        let tape = Scratch::new("two-drains.disk");
+        let mut world = Heartbeat::new(
+            &wire,
+            0,
+            Config {
+                quota_per_tick: 1,
+                ..Config::default()
+            },
+        )
+        .expect("world");
+        let guest = crate::roster::GUEST_CREATURE_ID;
+        assert!(world.roster.claim(guest, 1));
+        world.citizens.push(queued_host(&wire, &tape.0, true, 1));
+        world.listen_to_citizens();
+        assert_eq!(world.citizens[0].remaining, 0, "the PING was read");
+        world.listen_to_citizens();
+        assert_eq!(
+            world.roster.owner_of(guest),
+            Some(Some(1)),
+            "the BYE must wait"
+        );
+        world.step_one_tick();
+        assert_eq!(world.tick, 1);
+        assert!(world.citizens.is_empty());
+        assert_eq!(
+            world.roster.owner_of(guest),
+            None,
+            "the failed tick send found the BYE"
+        );
+    }
+
+    #[test]
+    fn a_failed_relay_looks_for_bye_only_within_the_allowance() {
+        let wire = LinkDll::beside_executable().expect("wire");
+        let guest = crate::roster::GUEST_CREATURE_ID;
+        for (ping, remaining, leaves) in [
+            (false, 1, true),
+            (true, 1, false),
+            (false, 0, false),
+            (true, 2, true),
+        ] {
+            let tape = Scratch::new("failed-relay.disk");
+            let log = Scratch::new("failed-relay.log");
+            let mut world = Heartbeat::new(
+                &wire,
+                0,
+                Config {
+                    input_log: Some(log.0.clone()),
+                    ..Config::default()
+                },
+            )
+            .expect("world");
+            assert!(world.roster.claim(guest, 1));
+            world
+                .citizens
+                .push(queued_host(&wire, &tape.0, ping, remaining));
+            world.relay(&[Change::Derez(7)]);
+            assert!(world.citizens.is_empty());
+            assert_eq!(
+                world.roster.owner_of(guest),
+                if leaves { None } else { Some(None) }
+            );
+            drop(world);
+            let log = std::fs::read_to_string(&log.0).expect("log");
+            assert_eq!(
+                log.lines().any(|line| line == format!("derez 0 {guest}")),
+                leaves
+            );
+        }
+    }
 
     #[test]
     fn a_disk_beside_an_earlier_runs_rolled_files_is_refused_and_nothing_is_deleted() {

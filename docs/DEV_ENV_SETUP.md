@@ -26,7 +26,7 @@ version.
 | Tool | Version | Where to get it |
 |------|---------|-----------------|
 | rustup | any recent; **Rust 1.99.1** is pinned by `rust-toolchain.toml` and installed by rustup on first use | <https://rustup.rs/> |
-| A linker for the wire | Windows: the Visual Studio "Desktop development with C++" workload or its Build Tools (rustup's default `msvc` target links with them); Linux: `build-essential` | <https://visualstudio.microsoft.com/downloads/> Â· `sudo apt install build-essential` |
+| A linker for the wire | Windows: the Visual Studio "Desktop development with C++" workload or its Build Tools (rustup's default `msvc` target links with them); Linux: `build-essential` | <https://visualstudio.microsoft.com/downloads/> · `sudo apt install build-essential` |
 | Git | any recent | <https://git-scm.com/downloads> |
 | Node.js | 20 or newer, only for the markdown linter (`npm ci`) | <https://nodejs.org/> |
 | Python | 3.10 or newer, only if you regenerate a golden with a recording driver | <https://www.python.org/downloads/> |
@@ -148,11 +148,11 @@ stop signal).
 ```text
 master-control [port] [--verbose] [--version] [--disk <path>] [--disk-roll <MiB>] [--log <path>]
                [--food-density <orbs per 100 m^2>] [--seed <u64>] [--reflection-attenuation <0..1>]
-               [--ambient <Â°C>]
-               [--floor-gradient <Â°C per cm>] [--floor-gradient-direction <degrees>] [--pillar-heat <K>]
+               [--ambient <°C>]
+               [--floor-gradient <°C per cm>] [--floor-gradient-direction <degrees>] [--pillar-heat <K>]
                [--config <file>]
                [--leach-rate <per s>] [--solute-fade <per s>]
-master-control clu <log> [<disk>]
+master-control clu [--max-empty-ticks <n>] <log> [<disk>]
 ```
 
 - The one positional argument is the port (default `30702`). It greets - `Greetings, Programs!
@@ -175,8 +175,8 @@ master-control clu <log> [<disk>]
   Disk's header carries it so a replay perceives the same world, and the log's header records it.
   Lower it and walls come back dimmer and quieter; it is a hyperparameter a training run may set.
 - `--ambient`, `--floor-gradient`, `--floor-gradient-direction` and `--pillar-heat` shape the world's
-  temperature field (`src/heat.rs`): the ambient in Â°C (20 by default, the worm's cultivation temperature;
-  refused at or below absolute zero); a linear floor gradient in Â°C per centimetre of the worm's world - 44.8 m
+  temperature field (`src/heat.rs`): the ambient in °C (20 by default, the worm's cultivation temperature;
+  refused at or below absolute zero); a linear floor gradient in °C per centimetre of the worm's world - 44.8 m
   of the Grid's - (0, a level floor, by default; `0.5` is the classical thermotaxis assay's), warming towards
   the direction's degrees from +x towards +z (0 by default); and the kelvin the energy pillars are held above
   the ambient (10 by default, a chosen setting: a pillar is fictional). The log's header carries them, and Clu
@@ -200,8 +200,14 @@ master-control clu <log> [<disk>]
 - **Ctrl+C stops the world on request**: the tick in hand finishes, the log gets its `end`
   line, the Disk closes with its farewell, every client is hung up on, the exit is 0. A second
   Ctrl+C ends the process at once, the old way.
-- **Clu** re-simulates a log and compares its hashes with what the world wrote; with the Disk
-  beside it, a disagreement is named creature by creature, bits side by side.
+- **Clu** reports the first checkpoint where the replay and the log disagree.
+  With the Disk beside it, Clu compares the bodies and visible orbs in that tick's rows,
+  bits side by side. The rows omit each orb's last bite, taste and odour pattern.
+  With no residents, the fields still change between records. Clu steps at most 1,024 such
+  ticks for one gap. The usual hash every 32 ticks keeps even a long life within the limit.
+  Check the date on the reported line before allowing a longer gap, for example with
+  `master-control clu --max-empty-ticks 2048 life.log`. Clu counts an empty tail at `end`
+  without stepping the fields.
 - **The input log's header** states the wire, the world and the build (`protocol`, `world`, `build`,
   `start`, `hash_every`), a legend of `#` lines, and then every launch setting, one line each, floats
   as their bit patterns in hex:
@@ -253,11 +259,27 @@ to match a machine.
 The wire is a C-ABI library and needs a linker: the Visual Studio C++ workload or Build Tools on
 Windows, `build-essential` on Linux.
 
+### The wire reports a different ABI, protocol or fingerprint
+
+Keep the executable and the Link library from the same build. Cargo can leave a stale copy
+beside the executable when only that copy changed. From the repository root, force the build
+script to copy the library again.
+
+```text
+git submodule update --init
+cargo clean -p master-control
+cargo build --locked
+cargo run --locked -- --version
+```
+
+For a release build, use `cargo clean -p master-control --release`, then
+`cargo build --locked --release` and `cargo run --locked --release -- --version`.
+
 ### The integration tests time out or a port is refused
 
 They stand whole worlds up on loopback, on ports the system chooses; a firewall that blocks
-loopback, or a machine so loaded that a 30-second budget passes, is the usual cause. Run with
-`--test-threads=1` on a laptop under load.
+loopback, or a machine so loaded that a 30-second budget passes, is the usual cause. Run
+`cargo test --locked -- --test-threads=1` on a laptop under load.
 
 ### `can't keep up - tick N ran long` in the log
 
@@ -266,9 +288,12 @@ wall-clock time is dropped and said so. Run the release build for a life worth k
 
 ### Clu refuses the log
 
-Another world (the world fingerprint), another Link protocol, or a log with no `end` line
-(the world was killed rather than asked to stop) - each is said in words. Re-simulate with the
-build that made the log; end the next life with Ctrl+C.
+Check the world fingerprint and Link protocol first. Re-simulate with the build that made the
+log. A missing or repeated intent, a roster change out of order or a body larger than the wire
+allows means the log cannot describe that life.
+
+A log ending after a complete tick without an `end` line can still replay. Clu warns that the
+world stopped without a farewell. End the next life with Ctrl+C.
 
 ---
 

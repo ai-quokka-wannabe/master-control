@@ -237,6 +237,9 @@ pub struct Chain {
     /// `segment_count - 1` meaningful - derived, kept beside the poses because the scrape is
     /// sounded from it.
     pub drags: [f32; TRAILING_SEGMENTS_MAX],
+    /// Count calls on this chain alone so that parallel tests cannot affect one another.
+    #[cfg(test)]
+    pub(crate) settle_calls: usize,
     /// What the walls pushed each segment with over the last step, newton-seconds, world
     /// frame, and the vertex the last such push met - derived, for the letter's contacts.
     pub wall_pushes: [[f32; 3]; SEGMENTS_MAX as usize],
@@ -261,6 +264,8 @@ impl Chain {
             keel_count: 0,
             poses: [SegmentPose::default(); TRAILING_SEGMENTS_MAX],
             drags: [0.0; TRAILING_SEGMENTS_MAX],
+            #[cfg(test)]
+            settle_calls: 0,
             wall_pushes: [[0.0; 3]; SEGMENTS_MAX as usize],
             wall_vertices: [0; SEGMENTS_MAX as usize],
             supports: [0.0; SEGMENTS_MAX as usize],
@@ -306,6 +311,8 @@ impl Chain {
             keel_count: 0,
             poses: [SegmentPose::default(); TRAILING_SEGMENTS_MAX],
             drags: [0.0; TRAILING_SEGMENTS_MAX],
+            #[cfg(test)]
+            settle_calls: 0,
             wall_pushes: [[0.0; 3]; SEGMENTS_MAX as usize],
             wall_vertices: [0; SEGMENTS_MAX as usize],
             supports: [0.0; SEGMENTS_MAX as usize],
@@ -822,6 +829,10 @@ impl Chain {
     /// velocities are the separation's own business - so the row and the letter never
     /// describe a body standing inside a wall.
     pub fn settle_against(&mut self, hull: Option<&Hull>, ground: &dyn Fn(f32, f32) -> f32) {
+        #[cfg(test)]
+        {
+            self.settle_calls += 1;
+        }
         if !self.trails() {
             return;
         }
@@ -1002,11 +1013,12 @@ fn drive_motor(
     // yaw between neighbours means nothing at all - and a servo driving it there pumped energy
     // into a chain hanging off a terrace drop until it whipped (the deep tier's seed 102). So
     // the torque the servo can bring to the yaw is its torque projected on the vertical, the
-    // cosine of the joint's pitch, and none past the vertical. A simplification, written down:
-    // the servo as a hinge about the joint's own axis, on a rotation the wire can carry whole,
-    // is the movement after this one.
-    let joint_pitch = 0.5 * (segments[joint].pitch + segments[joint + 1].pitch);
-    let on_the_vertical = trig::sin_cos(joint_pitch).1.max(0.0);
+    // average of the two segments' vertical projections, and none once the mean points down.
+    // Pitch can run through any number of turns. Averaging the angles would give two level
+    // neighbours at zero and a full turn an upside-down joint.
+    let first = trig::cos(segments[joint].pitch);
+    let second = trig::cos(segments[joint + 1].pitch);
+    let on_the_vertical = (0.5 * (first + second)).max(0.0);
     let lambda_limit = lambda_limit * on_the_vertical;
     // XPBD: the correction this sweep is what the constraint and the compliance still owe,
     // given what the substep's earlier sweeps already applied. A servo holds with what torque
@@ -1139,6 +1151,23 @@ fn length(a: [f32; 3]) -> f32 {
 #[allow(clippy::disallowed_methods)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn turning_either_segment_through_a_whole_pitch_turn_keeps_the_motor_load() {
+        let load = |first, second| {
+            let mut pair = [Segment::default(); 2];
+            pair[0].pitch = first;
+            pair[1].pitch = second;
+            let mut lambda = 0.0;
+            drive_motor(&mut pair, 0, 1.0, 1.0, 0.0, 0.1, &mut lambda);
+            lambda
+        };
+        let level = load(0.0, 0.0);
+        assert!(level > 0.0);
+        assert_eq!(load(0.0, std::f32::consts::TAU), level);
+        assert_eq!(load(3.0, -3.0), 0.0, "both heads past upright");
+        assert!((load(0.0, std::f32::consts::FRAC_PI_2) - level * 0.5).abs() < 1e-6);
+    }
 
     /// The tests' own gait: a travelling wave of servo targets, what a Program sends. The
     /// wave's crest runs tailward as the phase advances, so the body goes forward.

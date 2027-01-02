@@ -536,24 +536,29 @@ impl Floor {
     /// rate, into the cell under its centre, in the orbs' order; a gone orb leaches no more, and
     /// what it left lingers and fades.
     pub fn step(&mut self, orbs: &[Orb]) {
-        let leach = self.leach_rate;
-        let sources: Vec<(usize, Solutes)> = orbs
-            .iter()
-            .zip(&self.orb_cells)
-            .filter(|(orb, _)| orb.present())
-            .map(|(orb, &cell)| (cell, orb.taste.map(|w| leach * f64::from(w))))
-            .collect();
-        self.step_with(&sources);
+        crate::field::emit(orbs, |index, orb| self.emit(index, orb));
+        self.step_with(&[]);
+    }
+
+    /// Leach into this step's working storage as the roster passes each orb.
+    pub(crate) fn emit(&mut self, index: usize, orb: &Orb) {
+        if let Some(&cell) = self.orb_cells.get(index) {
+            self.add_source(cell, orb.taste.map(|w| self.leach_rate * f64::from(w)));
+        }
+    }
+
+    fn add_source(&mut self, cell: usize, rate: Solutes) {
+        let area = self.cell_size * self.cell_size;
+        for (slot, r) in self.work[cell].iter_mut().zip(rate) {
+            *slot += self.dt * r / area;
+        }
     }
 
     /// One step: every source puts its rate per channel (solute units per second) into its cell,
     /// in the order given, and the field diffuses within each terrace and fades.
     pub fn step_with(&mut self, sources: &[(usize, Solutes)]) {
-        let area = self.cell_size * self.cell_size;
         for &(cell, rate) in sources {
-            for (slot, r) in self.work[cell].iter_mut().zip(rate) {
-                *slot += self.dt * r / area;
-            }
+            self.add_source(cell, rate);
         }
         // The explicit change, dt (A u - k u), cell by cell in order: each open face's exchange
         // added to both its cells, so what one loses the other gains to the bit.

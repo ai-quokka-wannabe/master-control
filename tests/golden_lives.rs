@@ -29,13 +29,10 @@
 //! floating-point between one state and the next is IEEE basic arithmetic, and the verdict
 //! is required on every platform.
 //!
-//! `tests/data/chain_life.log`: rc-worm's chain of eight (204 vertices, 212 triangles), driven
-//! from its panel on the owner's desk on 2026-11-04 at protocol 14 - a scripted User at the
-//! panel through the live-world skill: the sliders set for straight while the wave swells, the
-//! call button pressed five times through UI Automation, a weave left and right, and a brake -
-//! 1,075 ticks and 33 hashes, every intent accepted on its tick (none refused stale), the header
-//! carrying the food and the world's reflection attenuation (0.9), and Master Control asked to
-//! stop the proper way (Ctrl+Break), so the log ends with its end line. The first such life was
+//! `tests/data/chain_life.log`: rc-worm's chain of eight, driven through its own panel on
+//! 2027-01-01 at protocol 14. The Grid hosted the Program for 1,024 ticks. The panel keys
+//! drove the worm straight, left and right, called and braked. After the host left, Master
+//! Control stopped on request (Ctrl+Break to its own process group). The first such life was
 //! the owner's own, on 2026-08-27.
 
 use master_control::clu::{Verdict, check};

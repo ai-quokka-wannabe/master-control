@@ -44,7 +44,9 @@ deletion movement, and the wire lifecycle in `src/roster.rs`: a host's `REZ` emb
 on the spawn pad (or takes up an orphan where it stands), is relayed to every citizen and
 replayed to every late joiner verbatim; a host's `DEREZ` or `BYE` is a leave and is broadcast; a
 crash or a reap is not a leave - the body stays on the neutral reflex, ownerless, until the next
-host rezzes the same identity. Declared bounds are judged against the world's own (`WORLD_MAX_*`)
+host rezzes the same identity. On a failed send the world looks for a queued `BYE` only within
+the allowance left for that client this tick. A farewell beyond it cannot be read in time and
+the body stays, just as on a crash. Declared bounds are judged against the world's own (`WORLD_MAX_*`)
 and refused by name rather than clamped. The world's own guest remains as the first unowned
 resident, claimable by steering it. The spawn rule landed with Etape 5 (see there). One note for
 a later etape: a refused `REZ` was a log line at the server only - the host learned by not
@@ -74,10 +76,13 @@ that only sends it. Plus the window's arithmetic at the top of u64, which wrappe
 subnormal, negative-zero and largest-finite intents; replayed ticks and u64::MAX; a body past
 its extent, a subnormal body, a thousand copies of one point (a point proxy, no panic), a body
 at every cap stepped without stalling; and a citizen that speaks bytes, not the DLL, at the
-world's own door - NaN and infinite intents sanitised and the host kept, and fourteen
-malformed frames (reserved words, short frames, a spectator's ACTIONS, unknown and reserved
-types, the world's own messages sent back at it, out-of-range indices, lying counts, a NaN
-vertex, a BYE with a payload) each hung up on while the honest spectator never noticed.
+world's own door. Since protocol v13 the wire refuses non-finite intents. A finite subnormal
+reaches the validator and the host can still get a PONG. The world hangs up on malformed
+frames (reserved words, short frames, a spectator's ACTIONS, unknown and reserved types, the
+world's own messages sent back at it, out-of-range indices, lying counts, a NaN vertex or a
+BYE with a payload). After the last refusal the original spectator must hear the control
+host's REZ and then see its new creature in a tick. A tick queued before that refusal proves
+nothing about the connection afterwards.
 
 ## Etape 3b — determinism hardening
 
@@ -394,14 +399,13 @@ rather than trust (the owner's note on Kalman filters belongs to the creature). 
 against segment and against other bodies' hulls is not yet a contact. Goldens re-recorded
 per movement.
 
-**Owed after the riser fix (the 2026-10-29 review of #69), none blocking:**
+**After the riser fix (the 2026-10-29 review of #69), done 2027-01-01:**
 
-- The servo's projection on the vertical takes the cosine of the joint's mean pitch; pitches are not wrapped, so
-  0 and 2 pi average to pi (no torque), and +3 and -3 average to 0 (full torque). Build it from each segment's own
-  cosine instead. It moves the physics, so it comes with a re-recorded golden.
-- The settle at REZ (`settle_new_chain`) is not guarded by `max_joint_angle > 0` as the per-tick settle is, so a
-  chain declared with no servos is settled at REZ and never after. Guard it, or say why not.
-- A body stood apart from several neighbours is settled once per pair; a deduplicated set would settle it once.
+- [x] The servo now averages the two segments' vertical projections. Zero and a full turn give full torque,
+  while two pitches past upright give none, even if they have opposite signs. The chain golden is re-recorded.
+- [x] Every chain settles at REZ and after separation, including a chain with no servos. Its motors have
+  zero torque but its pivots still join the segments and its tail still meets the floor. A single body starts level.
+- [x] A body stood apart from several neighbours is settled once, in id order, on its final pose.
 
 ## Etape 7 — the scrape
 
@@ -494,6 +498,13 @@ so the heartbeat and Clu step it alike; `odour.rs` emits each orb into it and re
 closed form stays as the open-floor reference (within 8%). Outside the state hash; 1.47 ms a tick. Owed next: the
 organ declaration on the wire, then the smoke in the spectator window (the ruling's order).
 
+**Done (2027-01-01), the field sampler.** One walk over the orbs feeds the air and the floor before a mouth
+bites. The mouth and the amphids share the head's settled frame. Smell is the first row in the sampler
+(`odour::SMELL` in [src/odour.rs](src/odour.rs)). It gives the organ positions, the medium's way of measuring
+what reaches each one, the receptor response and the first slot in the creature's noise stream. The
+[sampler](src/field.rs) visits every channel of every organ at this tick. Link v14 fixes two amphids for
+every body. A body's own declaration on the wire is still owed.
+
 **Done (2026-11-04), the floor's solutes.** The world's half of taste (CHEMORECEPTION.md "Taste (ruled
 2026-11-04)"): every orb carries a taste profile over sugar, salt, acid and bitter, drawn from its own stream of
 the food's seed (`food::taste_seed`), so no earlier draw moved and the chain golden replays unchanged.
@@ -533,9 +544,9 @@ heartbeat runs, outside the state hash; the chain golden replays unchanged. 0.80
 
 **Still owed:**
 
-- **The food in the state hash**: the wire half is done (above), but the hash still covers
-  the bodies alone. The orbs' quantities and gone ticks are state, so they join the hash, and
-  the goldens are re-recorded with them.
+- [x] **The food in the state hash** (2027-01-01). The orbs in placement order follow the bodies.
+  Every remaining quantity and the whole tick of each last bite are included. Clu compares the visible
+  orbs against the Disk when the hashes disagree. The chain golden is re-recorded with the new hash.
 - [x] **A master seed worth the name** (done 2026-11-04): `--seed <u64>` and the `seed` config key
   (`DEFAULT_MASTER_SEED`, 0, in `lib.rs`, so a world launched without one is unchanged) feed every
   seeded draw - the food's placement and taste, the smell's counting noise. The input log's header

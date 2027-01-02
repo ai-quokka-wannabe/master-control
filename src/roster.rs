@@ -33,7 +33,7 @@ use crate::link_dll::{
 };
 use crate::physics::{Body, BodyBounds, FIRST_BODY, floor, sanitise_and_clamp};
 use crate::stager::Intent;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The world's own guest: embodied by Master Control itself at the first tick, unowned, so
 /// the first host to steer it takes it up - the creature every early test steers.
@@ -268,6 +268,13 @@ impl Roster {
         self.heat.as_ref()
     }
 
+    /// The periodic hash the heartbeat writes and Clu checks. The bodies are in id order
+    /// and the orbs in placement order, with eaten orbs retained for their fading traces.
+    #[must_use]
+    pub fn state_hash(&self) -> u64 {
+        crate::physics::world_hash(self.named_bodies(), self.food())
+    }
+
     /// Every orb the world holds, gone ones included (their odour lingers).
     #[must_use]
     pub fn food(&self) -> &[crate::food::Orb] {
@@ -322,6 +329,8 @@ impl Roster {
         /// tick, the head's pose following whatever the settle moved.
         fn settle_new_chain(body: &mut Body) {
             if !body.chain.trails() {
+                // A single body stands level even where a pitched head used to stand.
+                body.pitch = 0.0;
                 return;
             }
             body.chain
@@ -514,34 +523,11 @@ impl Roster {
         orphaned
     }
 
-    /// One tick for every body: the intent each is given (already judged by the stager) is
-    /// sanitised and clamped against its own bounds - the validator is the only path in - and
-    /// the rows, the voice onsets and each owner's letter are told back, in roster order.
-    pub fn step(&mut self, tick: u64, mut intent_for: impl FnMut(u32) -> Intent) -> Telling {
-        let mut rows = Vec::with_capacity(self.residents.len());
-        let mut events = Vec::new();
-        let mut letters = Vec::new();
-        // Every body steps alone against the world first; then every pair that could touch
-        // is judged, in id order - the pairs are replayed state too - and stood apart.
-        let mut previous_voices: BTreeMap<u32, f32> = BTreeMap::new();
-        // The air first: one step of the odour, every orb that still has food in it emitting, so
-        // the noses below read this tick's field. An orb emptied last tick emits no more.
-        if let Some(odour) = &mut self.odour {
-            odour.step(&self.food);
-        }
-        if let Some(heat) = &mut self.heat {
-            heat.step();
-        }
-        if let Some(solutes) = &mut self.solutes {
-            solutes.step(&self.food);
-        }
-        for (id, resident) in &mut self.residents {
-            let intent = sanitise_and_clamp(intent_for(*id), &resident.body.bounds);
-            previous_voices.insert(*id, resident.body.vocalisation);
-            crate::physics::step_body(&mut resident.body, intent, floor);
-        }
+    /// Stand touching pairs apart in id order. A body can move more than once, but it only
+    /// needs the settle on its final pose, after all its neighbours have had their turn.
+    fn separate_pairs(&mut self) -> BTreeSet<u32> {
         let ids: Vec<u32> = self.residents.keys().copied().collect();
-        let mut stood_apart: Vec<u32> = Vec::new();
+        let mut stood_apart = BTreeSet::new();
         for (i, &first) in ids.iter().enumerate() {
             for &second in &ids[i + 1..] {
                 let touching = {
@@ -553,14 +539,56 @@ impl Roster {
                     let mut a = self.residents[&first].body.clone();
                     let mut b = self.residents[&second].body.clone();
                     if crate::physics::separate(&mut a, &mut b) {
-                        self.residents.get_mut(&first).expect("resident").body = a;
-                        self.residents.get_mut(&second).expect("resident").body = b;
-                        stood_apart.push(first);
-                        stood_apart.push(second);
+                        // Stacking lifts only the upper body. Both still feel the contact.
+                        for (id, body) in [(first, a), (second, b)] {
+                            let resident = self.residents.get_mut(&id).expect("resident");
+                            if resident.body.position != body.position {
+                                stood_apart.insert(id);
+                            }
+                            resident.body = body;
+                        }
                     }
                 }
             }
         }
+        stood_apart
+    }
+
+    /// One tick for every body: the intent each is given (already judged by the stager) is
+    /// sanitised and clamped against its own bounds - the validator is the only path in - and
+    /// the rows, the voice onsets and each owner's letter are told back, in roster order.
+    pub fn step(&mut self, tick: u64, mut intent_for: impl FnMut(u32) -> Intent) -> Telling {
+        let mut rows = Vec::with_capacity(self.residents.len());
+        let mut events = Vec::new();
+        let mut letters = Vec::new();
+        // Every body steps alone against the world first; then every pair that could touch
+        // is judged, in id order - the pairs are replayed state too - and stood apart.
+        let mut previous_voices: BTreeMap<u32, f32> = BTreeMap::new();
+        // One walk over the orbs feeds both fields, each in placement order. An orb
+        // emptied last tick emits no more, and one emptied below still emits this tick.
+        crate::field::emit(&self.food, |index, orb| {
+            if let Some(odour) = &mut self.odour {
+                odour.emit(index, orb);
+            }
+            if let Some(solutes) = &mut self.solutes {
+                solutes.emit(index, orb);
+            }
+        });
+        if let Some(odour) = &mut self.odour {
+            odour.diffuse();
+        }
+        if let Some(heat) = &mut self.heat {
+            heat.step();
+        }
+        if let Some(solutes) = &mut self.solutes {
+            solutes.step_with(&[]);
+        }
+        for (id, resident) in &mut self.residents {
+            let intent = sanitise_and_clamp(intent_for(*id), &resident.body.bounds);
+            previous_voices.insert(*id, resident.body.vocalisation);
+            crate::physics::step_body(&mut resident.body, intent, floor);
+        }
+        let stood_apart = self.separate_pairs();
         // The chains, after the pairs are stood apart: the path each trail follows is the
         // head's settled pose, the one the row carries and the hash covers - and the world
         // has the last word on it, because standing a pair apart knows nothing of the
@@ -576,7 +604,7 @@ impl Roster {
                 continue;
             };
             let body = &mut resident.body;
-            if body.chain.trails() && body.bounds.max_joint_angle > 0.0 {
+            if body.chain.trails() {
                 body.chain
                     .settle_against(body.hull.as_ref(), &crate::physics::floor);
                 let head = body.chain.head();
@@ -593,7 +621,8 @@ impl Roster {
             let body = &resident.body;
             // The mouth eats, every body in roster order, so two mouths in one orb are settled
             // the same way every run; the last bite empties the orb with its pew.
-            let feeding = crate::food::feed(food, crate::food::mouth(body), *id, tick);
+            let head = crate::food::Head::of(body);
+            let feeding = crate::food::feed(food, head.mouth, *id, tick);
             if let Some(gone) = feeding.gone {
                 events.push(Event {
                     tick: gone.tick,
@@ -702,16 +731,14 @@ impl Roster {
                     // What the gut took in this tick, and what the two amphids smell.
                     intake: feeding.intake,
                     odour: {
-                        let readings = crate::odour::sense(
+                        let readings = crate::odour::SMELL.sample(
                             odour,
-                            body,
+                            &head,
                             crate::physics::creature_seed(master_seed, u64::from(*id)),
                             tick,
                         );
                         let mut flat = [0.0; crate::link_dll::ODOUR_READINGS];
-                        for (slot, reading) in flat.iter_mut().zip(readings.iter().flatten()) {
-                            *slot = *reading;
-                        }
+                        flat.copy_from_slice(readings.as_flattened());
                         flat
                     },
                 };
@@ -774,10 +801,15 @@ fn loudest_scratch(body: &Body) -> Option<(f32, [f32; 3])> {
         if strength >= crate::physics::SCRATCH_THRESHOLD
             && loudest.is_none_or(|(loud, _)| strength > loud)
         {
-            loudest = Some((
-                strength,
-                crate::physics::body_to_world(&contact.position, body.position, body.yaw),
-            ));
+            // The letter locates this contact in the head's frame. Undo its pitch as well
+            // as its yaw, or a head tilted up at a riser sounds from somewhere in the air.
+            let position = if body.pitch == 0.0 {
+                crate::physics::body_to_world(&contact.position, body.position, body.yaw)
+            } else {
+                let offset = crate::chain::Frame::of(body.yaw, body.pitch).offset(contact.position);
+                std::array::from_fn(|axis| body.position[axis] + offset[axis])
+            };
+            loudest = Some((strength, position));
         }
     }
     loudest
@@ -855,8 +887,24 @@ fn spawned(bounds: BodyBounds) -> Body {
 /// The declared bounds, admitted only inside the world's own: finite (the wire guarantees),
 /// non-negative - a bound of zero is no such actuator, the Program ABI's own rule, so a worm
 /// declares servos and no velocity actuator and a point proxy the reverse - and no larger
-/// than the world allows. A body that declares no actuator at all sits where it is put.
+/// than the world allows. Without actuators a chain still settles under gravity and contact.
 fn world_bounds(header: &Rez) -> Result<BodyBounds, &'static str> {
+    // A normal intent clamped to a subnormal bound would put a subnormal back into the
+    // world after the validator flushed it. Judge the bounds before a REZ can change a body.
+    for (value, reason) in [
+        (header.max_forward_speed, "max_forward_speed is subnormal"),
+        (header.max_turn_rate, "max_turn_rate is subnormal"),
+        (
+            header.max_vocalisation_strength,
+            "max_vocalisation_strength is subnormal",
+        ),
+        (header.max_joint_angle, "max_joint_angle is subnormal"),
+        (header.max_joint_torque, "max_joint_torque is subnormal"),
+    ] {
+        if value.is_subnormal() {
+            return Err(reason);
+        }
+    }
     if !(header.max_forward_speed >= 0.0 && header.max_forward_speed <= WORLD_MAX_FORWARD_SPEED) {
         return Err("max_forward_speed must lie in [0, 10] m/s");
     }
@@ -950,12 +998,137 @@ mod tests {
     }
 
     #[test]
+    fn a_subnormal_bound_never_replaces_a_residents_body() {
+        let mut roster = Roster::with_the_guest();
+        let original = model(7);
+        assert_eq!(roster.rez(1, original.clone()), Admission::Embodied);
+        for bound in 0..5 {
+            let mut other = original.clone();
+            let header = &mut other.header;
+            let tiny = f32::from_bits(1);
+            match bound {
+                0 => header.max_forward_speed = tiny,
+                1 => header.max_turn_rate = tiny,
+                2 => header.max_vocalisation_strength = tiny,
+                _ => {
+                    header.segment_count = 2;
+                    header.segment_spacing = 0.4;
+                    header.max_forward_speed = 0.0;
+                    header.max_turn_rate = 0.0;
+                    header.max_joint_angle = if bound == 3 { tiny } else { 0.4 };
+                    header.max_joint_torque = if bound == 4 { tiny } else { 1.0 };
+                }
+            }
+            let field = [
+                "max_forward_speed",
+                "max_turn_rate",
+                "max_vocalisation_strength",
+                "max_joint_angle",
+                "max_joint_torque",
+            ][bound];
+            match roster.rez(1, other) {
+                Admission::RefusedBounds(reason) => assert!(reason.contains(field), "{reason}"),
+                other => panic!("expected a refusal for {field}, got {other:?}"),
+            }
+            assert_eq!(roster.resident(7).expect("resident").model, original);
+        }
+        let mut normal = model(8);
+        normal.header.max_forward_speed = f32::MIN_POSITIVE;
+        assert_eq!(roster.rez(1, normal), Admission::Embodied);
+    }
+
+    #[test]
+    fn every_bite_and_the_whole_tick_of_the_last_bite_reach_the_hash() {
+        let mut world = crate::heartbeat::Config::default()
+            .launch()
+            .roster()
+            .expect("world");
+        let full = world.state_hash();
+        world.food[0].quantity -= crate::food::BITE;
+        let bitten = world.state_hash();
+        assert_ne!(bitten, full);
+        world.food[0].quantity = 0.0;
+        world.food[0].gone_tick = Some(7);
+        let gone = world.state_hash();
+        assert_ne!(gone, bitten);
+        world.food[0].gone_tick = Some(7 + (1_u64 << 32));
+        assert_ne!(gone, world.state_hash());
+        world.food[0].gone_tick = None;
+        assert_ne!(gone, world.state_hash());
+    }
+
+    #[test]
     fn the_world_opens_with_its_own_guest_unowned() {
         let roster = Roster::with_the_guest();
         assert_eq!(roster.len(), 1);
         assert_eq!(roster.owner_of(GUEST_CREATURE_ID), Some(None));
         assert_eq!(roster.owner_of(7), None, "nobody wears 7");
         assert_eq!(roster.models().count(), 1);
+    }
+
+    #[test]
+    fn a_passive_tail_clears_the_terrace_on_adoption_and_on_later_ticks() {
+        for (z, spacing) in [(27.0, 2.0), (25.0, 4.0), (5.0, 0.4)] {
+            let mut roster = Roster::with_the_guest();
+            let id = GUEST_CREATURE_ID;
+            roster.residents.get_mut(&id).expect("guest").body =
+                Body::standing_at(1.0, z, floor(1.0, z), FIRST_BODY);
+            let mut passive = model(id);
+            passive.header.segment_count = 2;
+            passive.header.segment_spacing = spacing;
+            passive.header.max_forward_speed = 0.0;
+            passive.header.max_turn_rate = 0.0;
+            assert_eq!(roster.rez(1, passive), Admission::Adopted);
+            let check_foot = |tick: u64, tail: crate::link_dll::SegmentPose| {
+                let offset = crate::chain::Frame::of(tail.yaw, tail.pitch).offset([
+                    0.0,
+                    -crate::physics::BODY_HALF_HEIGHT,
+                    0.0,
+                ]);
+                let [x, y, z] = std::array::from_fn(|axis| tail.position[axis] + offset[axis]);
+                assert!(
+                    y + 1e-3 >= floor(x, z),
+                    "tick {tick}, foot at {x}, {y}, {z}"
+                );
+            };
+            let adopted = roster.resident(id).expect("adopted");
+            check_foot(0, adopted.body.chain.poses[0]);
+            for tick in 1..=4 {
+                let told = roster.step(tick, |_| Intent::default());
+                check_foot(tick, told.rows[0].segments[0]);
+                assert_eq!(told.letters[0].header.joint_torques, [0.0; 7]);
+            }
+        }
+    }
+
+    #[test]
+    fn a_level_body_never_inherits_a_departed_chains_pitch() {
+        let mut roster = Roster::with_the_guest();
+        let mut chain = model(7);
+        chain.header.segment_count = 2;
+        chain.header.segment_spacing = 0.4;
+        chain.header.max_forward_speed = 0.0;
+        chain.header.max_turn_rate = 0.0;
+        chain.header.max_joint_angle = 0.5;
+        chain.header.max_joint_torque = 1.0;
+        assert_eq!(roster.rez(1, chain), Admission::Embodied);
+        // The first host lost its connection with its head tipped up on a step.
+        let body = &mut roster.residents.get_mut(&7).expect("chain").body;
+        body.pitch = 0.5;
+        body.chain.segments[0].pitch = body.pitch;
+        let position = body.position;
+        assert_eq!(roster.orphan(1), vec![7]);
+        assert_eq!(roster.rez(2, model(7)), Admission::Adopted);
+        let body = &roster.resident(7).expect("adopted").body;
+        assert_eq!(body.position, position);
+        assert_eq!(body.pitch, 0.0);
+        let telling = roster.step(1, |_| Intent::default());
+        let row = telling
+            .rows
+            .iter()
+            .find(|row| row.creature_id == 7)
+            .expect("row");
+        assert_eq!(row.pitch, 0.0);
     }
 
     #[test]
@@ -1296,6 +1469,76 @@ mod tests {
         model
     }
 
+    fn with_a_shaped_chain() -> Roster {
+        let mut roster = Roster::with_the_guest();
+        let mut chain = shaped(7);
+        chain.header.segment_count = 2;
+        chain.header.segment_spacing = 0.5;
+        chain.header.max_forward_speed = 0.0;
+        chain.header.max_turn_rate = 0.0;
+        assert_eq!(roster.rez(1, chain), Admission::Embodied);
+        roster
+    }
+
+    #[test]
+    fn only_the_upper_body_moves_when_a_pair_is_stacked() {
+        let mut roster = with_a_shaped_chain();
+        assert_eq!(roster.rez(1, shaped(8)), Admission::Embodied);
+        let lower = roster.residents[&7].body.position;
+        let upper = &mut roster.residents.get_mut(&8).expect("upper").body;
+        upper.position = lower;
+        upper.position[1] += 0.4;
+        upper.velocity[1] = -1.0;
+        let moved = roster.separate_pairs();
+        assert_eq!(moved, BTreeSet::from([8]));
+        assert_eq!(roster.residents[&7].body.position, lower);
+        assert!(roster.residents[&8].body.position[1] > lower[1] + 0.4);
+        assert_eq!(roster.residents[&8].body.velocity[1], 0.0);
+        for id in [7, 8] {
+            assert!(!roster.residents[&id].body.contacts.is_empty());
+        }
+    }
+
+    #[test]
+    fn two_neighbours_move_the_chain_but_it_settles_once_in_the_step() {
+        let mut roster = with_a_shaped_chain();
+        let head = roster.residents[&7].body.position;
+        for id in [8, 9] {
+            assert_eq!(roster.rez(1, shaped(id)), Admission::Embodied);
+            roster
+                .residents
+                .get_mut(&id)
+                .expect("neighbour")
+                .body
+                .position = head;
+        }
+        let before = roster.residents[&7].body.chain.settle_calls;
+        roster.step(1, |_| Intent::default());
+        let chain = &roster.residents[&7].body;
+        let pushes = chain.contacts.iter().filter(|c| c.normal[1].abs() < 0.5);
+        assert_eq!(pushes.count(), 2);
+        assert_eq!(chain.chain.settle_calls - before, 1);
+    }
+
+    #[test]
+    fn several_neighbours_only_put_a_body_down_to_settle_once() {
+        let mut roster = Roster::with_the_guest();
+        for id in 7..=9 {
+            assert_eq!(roster.rez(1, shaped(id)), Admission::Embodied);
+        }
+        let position = roster.resident(7).expect("first").body.position;
+        for id in 8..=9 {
+            roster
+                .residents
+                .get_mut(&id)
+                .expect("neighbour")
+                .body
+                .position = position;
+        }
+        let moved: Vec<_> = roster.separate_pairs().into_iter().collect();
+        assert_eq!(moved, vec![7, 8, 9]);
+    }
+
     #[test]
     fn two_shaped_bodies_on_one_pad_are_stood_apart_and_feel_each_other() {
         let mut roster = Roster::with_the_guest();
@@ -1416,6 +1659,137 @@ mod tests {
             roster.food()[0].gone_tick.is_some(),
             "but the world keeps it, for its lingering odour"
         );
+    }
+
+    #[test]
+    fn three_orbs_in_a_shared_cell_emit_in_placement_order() {
+        let value = |weights: [f32; 3]| {
+            let food = weights
+                .into_iter()
+                .enumerate()
+                .map(|(i, weight)| crate::food::Orb {
+                    id: i as u32,
+                    centre: [0.0, 0.25, 0.0],
+                    radius: 0.25,
+                    quantity: 1.0,
+                    pattern: [1.0; crate::odour::RECEPTOR_TYPES],
+                    taste: [weight, 0.0, 0.0, 0.0],
+                    gone_tick: None,
+                })
+                .collect();
+            let mut world = Roster::default().with_food(food, 0);
+            world.solutes = Some(crate::solutes::Floor::over(
+                1,
+                2.0,
+                &[0.0],
+                &[0.0; 4],
+                crate::solutes::SoluteSettings {
+                    leach_rate: 1.0,
+                    fade_rate: 0.0,
+                },
+                world.food(),
+                f64::from(TICK_SECONDS),
+            ));
+            world.step(1, |_| Intent::default());
+            world.solutes().expect("floor").field()[0][0].to_bits()
+        };
+        // Two half-ulp contributions disappear separately after one, but add up first in reverse.
+        let tiny = f32::from_bits((127 - 53) << 23);
+        assert_eq!(value([1.0, tiny, tiny]), 0x3f80_0000_0000_0000);
+        assert_eq!(value([tiny, tiny, 1.0]), 0x3f80_0000_0000_0001);
+    }
+
+    #[test]
+    fn the_fields_and_the_turning_heads_letter_keep_their_bits_across_a_last_bite() {
+        // The life hash cannot hold these readings. Keep the two fields and every slot
+        // in the letter on the ticks before, at and after the last bite.
+        let mut roster = Roster::default();
+        assert_eq!(roster.rez(1, shaped(7)), Admission::Embodied);
+        let mouth = crate::food::mouth(&roster.residents[&7].body);
+        let meal = crate::food::Orb {
+            id: 0,
+            centre: mouth,
+            radius: crate::food::ORB_RADIUS,
+            quantity: crate::food::BITE,
+            pattern: [1.0, 0.5, 0.0, 0.25, 0.1, 0.2, 0.3, 0.4],
+            taste: [1.0, 0.1, 0.5, 0.25],
+            gone_tick: None,
+        };
+        let other = crate::food::Orb {
+            id: 1,
+            centre: [mouth[0] + 3.0, mouth[1], mouth[2]],
+            pattern: [0.25, 0.0, 1.0, 0.1, 0.3, 0.2, 0.4, 0.5],
+            taste: [0.2, 0.8, 1.0, 0.3],
+            ..meal
+        };
+        let mut roster = roster.with_food(vec![meal, other], 0x1234);
+        let mut samples = Vec::new();
+        for tick in 1..=10 {
+            let told = roster.step(tick, |_| Intent {
+                turn_rate: 1.0,
+                ..Intent::default()
+            });
+            if tick >= 8 {
+                samples.push((
+                    roster.odour.as_ref().expect("air").air().digest(),
+                    roster.solutes().expect("floor").digest(),
+                    told.letters[0].header.odour.map(f32::to_bits),
+                ));
+            }
+        }
+        assert_eq!(roster.food()[0].gone_tick, Some(9));
+        assert!(roster.food()[1].present());
+        assert_eq!(
+            samples,
+            [
+                (
+                    0xe3c0_1448_58a2_8f90,
+                    0x2c41_2757_ab53_093e,
+                    [
+                        0x3f625ab4, 0x3f55acd0, 0x3f40ca76, 0x3f49c173, 0x3f3e6768, 0x3f472a18,
+                        0x3f4ff380, 0x3f551dea, 0x3f626678, 0x3f55952b, 0x3f443d5d, 0x3f49e59b,
+                        0x3f3f9451, 0x3f479caf, 0x3f50844b, 0x3f55a38d,
+                    ],
+                ),
+                (
+                    0x68be_720b_46b2_112c,
+                    0x21ff_c60f_6f78_a687,
+                    [
+                        0x3f62b687, 0x3f561800, 0x3f41106d, 0x3f4a31cb, 0x3f3ecc6a, 0x3f47971b,
+                        0x3f505863, 0x3f558178, 0x3f62bd32, 0x3f55fc7a, 0x3f445ce1, 0x3f4a4f32,
+                        0x3f3fe8ad, 0x3f47fda3, 0x3f50e09e, 0x3f55fb4b,
+                    ],
+                ),
+                (
+                    0x3b34_77d3_d0e9_10ec,
+                    0x9634_6a8e_00de_245f,
+                    [
+                        0x3f5bbe4a, 0x3f4dd156, 0x3f414b9b, 0x3f4229b4, 0x3f396946, 0x3f405fd8,
+                        0x3f49c5d6, 0x3f4f04dd, 0x3f5bd053, 0x3f4daf6e, 0x3f447281, 0x3f425d6d,
+                        0x3f3ad1dd, 0x3f40fb3d, 0x3f4a86fe, 0x3f4fb7ea,
+                    ],
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_pitched_heads_scratch_sounds_from_the_contact_in_the_letter() {
+        let mut body = spawned(FIRST_BODY);
+        body.yaw = 0.6;
+        body.pitch = std::f32::consts::FRAC_PI_4;
+        let towards_contact = [0.2, -0.3, 0.5];
+        body.contacts.push(crate::physics::Contact {
+            position: crate::chain::Frame::of(body.yaw, body.pitch).to_body(towards_contact),
+            impulse: [0.0, 1.0, 0.0],
+            slip: [1.0, 0.0, 0.0],
+            ..crate::physics::Contact::default()
+        });
+        let (_, heard) = loudest_scratch(&body).expect("a slide loud enough to hear");
+        for axis in 0..3 {
+            let at = body.position[axis] + towards_contact[axis];
+            assert!((heard[axis] - at).abs() < 1e-6, "axis {axis}: {heard:?}");
+        }
     }
 
     #[test]

@@ -379,7 +379,9 @@ pub fn step_body(body: &mut Body, staged: Intent, ground: impl Fn(f32, f32) -> f
 
     body.contacts.clear();
 
-    if body.chain.trails() && body.bounds.max_joint_angle > 0.0 {
+    // A chain with no servos still has pivots, gravity and a floor under every segment.
+    // Zero torque already keeps the motors silent.
+    if body.chain.trails() {
         // The articulated body (chain.rs, Etape 8): the head is the chain's first segment and
         // goes where the servos, the pivots, the floor, the risers and gravity take it.
         step_chain_body(body, staged, &ground);
@@ -887,6 +889,36 @@ pub fn state_hash<'a>(bodies: impl IntoIterator<Item = (u32, &'a Body)>) -> u64 
             hasher.floats(&contact.normal);
             hasher.float(contact.depth);
             hasher.floats(&contact.slip);
+        }
+    }
+    hasher.finish()
+}
+
+/// Extend the same byte stream with the world's food. An empty orb keeps its identity and
+/// the tick it went, because the world still holds the trace it left.
+pub(crate) fn world_hash<'a>(
+    bodies: impl IntoIterator<Item = (u32, &'a Body)>,
+    food: &[crate::food::Orb],
+) -> u64 {
+    let mut hasher = StateHasher {
+        hash: state_hash(bodies),
+    };
+    hasher.u32(food.len().try_into().expect("the wire caps food"));
+    for orb in food {
+        hasher.u32(orb.id);
+        hasher.floats(&orb.centre);
+        hasher.float(orb.radius);
+        hasher.float(orb.quantity);
+        hasher.floats(&orb.pattern);
+        hasher.floats(&orb.taste);
+        match orb.gone_tick {
+            None => hasher.byte(0),
+            Some(tick) => {
+                hasher.byte(1);
+                for byte in tick.to_le_bytes() {
+                    hasher.byte(byte);
+                }
+            }
         }
     }
     hasher.finish()
