@@ -414,13 +414,16 @@ Waiting for the design and for the version of Link that carries it:
 
 - [ ] a bounded servo on the up-and-down bend, which nothing drives today; a servo with no torque leaves it free to
   swing between its declared stops
-- [ ] the bounds of each declared axis checked at `REZ` and held by the solver, the sideways ones included
+- [ ] each declared joint checked at `REZ`, the two segments it connects and the bounds of each axis, and the solver's
+  pivots and servos built from it instead of from the order of the chain
+- [ ] every target, the resent ones too, held to the bounds of its own axis before it is used
 - [ ] in the letter, for each axis: the angle the joint reached, its rate and the torque its servo bears, all three from
   the solver
 - [ ] the direct forward speed and turn rate retired, for a body of one segment too
 - [ ] the declared joints, their bounds and the applied targets in the input log, so that Clu replays them
-- [ ] a test that each target moves its own joint and no other servo, and that a chain and a body of one segment, at rest
-  on level ground with idle servos, do not drift
+- [ ] a test that changing one target changes that servo's command alone and that its joint, free to move, follows; the
+  neighbours may be dragged along, as the segments are shared
+- [ ] a test that a chain and a body of one segment, at rest on level ground with idle servos, do not drift
 
 ## Etape 7 — the scrape
 
